@@ -67,9 +67,15 @@ def create_worktree(repo: Path, worktree: Path, branch: str, base_commit: str) -
     run_git(["worktree", "add", "-b", branch, str(worktree), base_commit], repo)
 
 
-def commit_all(worktree: Path, message: str) -> str | None:
-    run_git(["add", "-A", "--", ".", ":(exclude).cgm"], worktree)
-    if _run(["diff", "--cached", "--quiet"], worktree, check=False).returncode == 0:
+def _merging(worktree: Path) -> bool:
+    return _run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree, check=False).returncode == 0
+
+
+def commit_all(worktree: Path, message: str, exclude: list[str] | None = None) -> str | None:
+    specs = [f":(exclude){e.rstrip('/')}" for e in [".cgm", *(exclude or [])]]
+    run_git(["add", "-A", "--", ".", *specs], worktree)
+    nothing_staged = _run(["diff", "--cached", "--quiet"], worktree, check=False).returncode == 0
+    if nothing_staged and not _merging(worktree):
         return None
     run_git([*_identity(worktree), "commit", "-q", "-m", message], worktree)
     return head_commit(worktree)
@@ -115,10 +121,21 @@ def diff(worktree: Path, base_commit: str, path: str | None, max_lines: int) -> 
     return "\n".join(lines)
 
 
-def merge_base_into(worktree: Path, base_branch: str) -> bool:
+def untracked_paths(worktree: Path) -> list[str]:
+    out = _run(["status", "--porcelain", "--untracked-files=normal"], worktree).stdout
+    return [line[3:].strip().strip('"') for line in out.splitlines() if line.startswith("?? ")]
+
+
+def conflicted_files(worktree: Path) -> list[str]:
+    out = run_git(["diff", "--name-only", "--diff-filter=U"], worktree)
+    return [line for line in out.splitlines() if line]
+
+
+def merge_base_into(worktree: Path, base_branch: str, abort_on_conflict: bool = True) -> bool:
     proc = _run([*_identity(worktree), "merge", "--no-edit", base_branch], worktree, check=False)
     if proc.returncode != 0:
-        _run(["merge", "--abort"], worktree, check=False)
+        if abort_on_conflict:
+            _run(["merge", "--abort"], worktree, check=False)
         return False
     return True
 

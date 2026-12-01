@@ -56,7 +56,7 @@ def run_inner_loop(
         res = agent_runner(task, prompt, settings, log, on_start)
 
         if should_stop() or not res.ok:
-            git_ops.commit_all(wt, f"gemini: r{rnd} i{i} (incompleto)")
+            git_ops.commit_all(wt, f"gemini: r{rnd} i{i} (incompleto)", task.local_only_paths)
             task.history.append(IterationRecord(
                 round=rnd, iteration=i, commit=None, agent_ok=False,
                 summary=res.summary or ("interrumpida" if should_stop() else ""),
@@ -70,12 +70,12 @@ def run_inner_loop(
             store.save(task)
             return task
 
-        git_ops.commit_all(wt, f"gemini: r{rnd} i{i}")
+        git_ops.commit_all(wt, f"gemini: r{rnd} i{i}", task.local_only_paths)
         violations = [p for p in git_ops.changed_files(wt, before)
                       if matches_protected(p, task.protected_paths)]
         if violations:
             git_ops.restore_paths(wt, violations, before)
-            git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{i})")
+            git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{i})", task.local_only_paths)
         after = git_ops.head_commit(wt)
 
         run_checks(task.acceptance_criteria, wt, settings.ac_shell, settings.bash_path)

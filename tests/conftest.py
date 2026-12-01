@@ -13,7 +13,7 @@ def settings(tmp_path):
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
 
 

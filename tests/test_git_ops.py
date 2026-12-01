@@ -125,3 +125,32 @@ def test_changed_files_across_commits(wt):
     (wt / "src" / "app.py").unlink()
     g.commit_all(wt, "2")
     assert sorted(g.changed_files(wt, before)) == ["a.txt", "src/app.py"]
+
+
+def test_commit_all_exclude_paths(wt):
+    (wt / ".env").write_text("SECRET=1", encoding="utf-8")
+    (wt / "venvdir").mkdir()
+    (wt / "venvdir" / "x").write_text("x", encoding="utf-8")
+    (wt / "real.txt").write_text("r", encoding="utf-8")
+    sha = g.commit_all(wt, "c", exclude=[".env", "venvdir/"])
+    assert g.files_in_commit(wt, sha) == ["real.txt"]
+
+
+def test_untracked_paths(wt):
+    (wt / "venvdir").mkdir()
+    (wt / "venvdir" / "x").write_text("x", encoding="utf-8")
+    (wt / "f.txt").write_text("f", encoding="utf-8")
+    assert sorted(g.untracked_paths(wt)) == ["f.txt", "venvdir/"]
+
+
+def test_merge_keep_conflicts_lists_files(git_repo, wt):
+    (git_repo / "src" / "app.py").write_text("MAIN\n", encoding="utf-8")
+    git(git_repo, "commit", "-qam", "main change")
+    (wt / "src" / "app.py").write_text("BRANCH\n", encoding="utf-8")
+    g.commit_all(wt, "branch change")
+    assert g.merge_base_into(wt, "main", abort_on_conflict=False) is False
+    assert g.conflicted_files(wt) == ["src/app.py"]
+    (wt / "src" / "app.py").write_text("RESOLVED\n", encoding="utf-8")
+    assert g.commit_all(wt, "resolve")
+    assert g.conflicted_files(wt) == []
+    assert "MAIN" not in (wt / "src" / "app.py").read_text(encoding="utf-8")

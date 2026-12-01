@@ -78,6 +78,9 @@ class Task(BaseModel):
     acceptance_criteria: list[AcceptanceCriterion]
     context_files: list[str] = Field(default_factory=list)
     protected_paths: list[str] = Field(default_factory=list)
+    local_only_paths: list[str] = Field(default_factory=list)
+    work_base: str = ""
+    conflict_files: list[str] = Field(default_factory=list)
     max_inner_iterations: int = Field(default=3, ge=1)
     max_outer_rounds: int = Field(default=3, ge=1)
     outer_round: int = 0

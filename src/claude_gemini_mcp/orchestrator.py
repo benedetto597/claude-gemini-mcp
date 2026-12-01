@@ -1,0 +1,345 @@
+"""Task lifecycle: create → run (background inner loop) → review → finish."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import threading
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from pydantic import ValidationError
+
+from . import git_ops
+from .checks import run_checks, run_command, tail
+from .config import Settings
+from .loop import run_inner_loop
+from .models import AcceptanceCriterion, Feedback, Task, TaskStatus
+from .proc import kill_tree
+from .report import build_report
+from .store import TaskStore
+from .worker import AgentRunner, run_agent
+
+SETUP_TIMEOUT_S = 900
+REVIEWABLE = {TaskStatus.CHECKS_PASSED, TaskStatus.CHECKS_FAILED, TaskStatus.AGENT_ERROR, TaskStatus.CONFLICT}
+FINAL = {TaskStatus.MERGED, TaskStatus.KEPT, TaskStatus.DISCARDED}
+
+
+class ToolError(ValueError):
+    """User-facing error: message is returned to Claude as-is."""
+
+
+def _safe_rel(path: str) -> str:
+    p = PurePosixPath(path.replace("\\", "/"))
+    if p.is_absolute() or ".." in p.parts or not p.parts or ":" in p.parts[0]:
+        raise ToolError(f"ruta no permitida (debe ser relativa y dentro del repo): {path}")
+    return str(p)
+
+
+class Orchestrator:
+    def __init__(self, settings: Settings, store: TaskStore, agent_runner: AgentRunner = run_agent):
+        self.settings = settings
+        self.store = store
+        self.agent_runner = agent_runner
+        self._threads: dict[str, threading.Thread] = {}
+        self._stops: dict[str, threading.Event] = {}
+        self._procs: dict[str, subprocess.Popen] = {}
+        self._lock = threading.Lock()
+
+    # ---------- helpers ----------
+    def _get(self, task_id: str) -> Task:
+        try:
+            return self.store.get(task_id)
+        except KeyError:
+            raise ToolError(f"tarea no encontrada: {task_id}") from None
+
+    def _alive(self, task_id: str) -> bool:
+        th = self._threads.get(task_id)
+        return th is not None and th.is_alive()
+
+    def _report(self, task: Task, notes: list[str] | None = None) -> str:
+        wt = Path(task.worktree_path)
+        files = git_ops.diff_stats(wt, task.work_base or task.base_commit) if wt.exists() else []
+        return build_report(task, files, self.settings.report_max_chars, notes)
+
+    # ---------- create ----------
+    def create_task(
+        self, repo_path: str, title: str, spec: str, acceptance_criteria: list[dict],
+        context_files: list[str] | None = None, protected_paths: list[str] | None = None,
+        seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
+        setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
+    ) -> str:
+        repo = Path(repo_path).expanduser().resolve()
+        if not git_ops.is_git_repo(repo):
+            raise ToolError(f"no es un repo git (raíz): {repo}")
+        branch_name = git_ops.current_branch(repo)
+        if branch_name == "HEAD":
+            raise ToolError("el repo está en detached HEAD; cambia a una rama antes de crear la tarea")
+        seeds = {_safe_rel(k): v for k, v in (seed_files or {}).items()}
+        copies = [_safe_rel(c) for c in (copy_untracked or [])]
+        try:
+            acs = [AcceptanceCriterion.model_validate(a) for a in acceptance_criteria]
+        except ValidationError as exc:
+            raise ToolError(f"criterios de aceptación inválidos: {exc.errors()[0].get('msg')}") from None
+
+        with self._lock:
+            tid = self.store.next_id()
+            base = git_ops.head_commit(repo)
+            wt = self.settings.worktrees_dir / repo.name.replace(" ", "_") / tid
+            try:
+                task = Task(
+                    id=tid, repo_path=str(repo), base_branch=branch_name, base_commit=base,
+                    branch=f"gemini/{tid}", worktree_path=str(wt), title=title, spec=spec,
+                    acceptance_criteria=acs, context_files=context_files or [],
+                    protected_paths=list(protected_paths or []) + list(seeds),
+                    local_only_paths=copies,
+                    max_inner_iterations=max_inner_iterations, max_outer_rounds=max_outer_rounds,
+                )
+            except ValidationError as exc:
+                raise ToolError(f"tarea inválida: {exc.errors()[0].get('msg')}") from None
+            git_ops.create_worktree(repo, wt, task.branch, base)
+            self.store.save(task)
+
+        lines = [f"{tid} creada · rama {task.branch} · worktree {wt}"]
+        if not git_ops.is_clean(repo):
+            lines.append("Aviso: hay cambios sin commit en tu repo; no se incluyen en la tarea.")
+        if seeds:
+            for rel, content in seeds.items():
+                target = wt / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            git_ops.commit_all(wt, "architect: acceptance tests", copies)
+            lines.append(f"Seeds protegidos: {', '.join(seeds)}")
+        missing = []
+        for rel in copies:
+            src, dst = repo / rel, wt / rel
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            elif src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            else:
+                missing.append(rel)
+        if missing:
+            lines.append(f"Aviso: no existen para copiar: {', '.join(missing)}")
+
+        if setup_command:
+            res = run_command(setup_command, wt, self.settings.ac_shell, self.settings.bash_path, SETUP_TIMEOUT_S)
+            if not res.ok:
+                task.status = TaskStatus.SETUP_ERROR
+                task.last_error = f"setup_command falló: {tail(res.output)}"
+                self.store.save(task)
+                lines.append(f"status: setup_error\n{tail(res.output)}")
+                return "\n".join(lines)
+            lines.append("setup_command: ok")
+        task.local_only_paths = sorted(set(copies) | set(git_ops.untracked_paths(wt)))
+        task.work_base = git_ops.head_commit(wt)
+        self.store.save(task)
+        lines.append("status: created → llama run_task")
+        return "\n".join(lines)
+
+    # ---------- run / wait ----------
+    def _start(self, task: Task) -> None:
+        stop = threading.Event()
+
+        def _target() -> None:
+            try:
+                run_inner_loop(
+                    self.store.get(task.id), self.settings, self.store, self.agent_runner,
+                    on_start=lambda p: self._procs.__setitem__(task.id, p),
+                    should_stop=stop.is_set,
+                )
+            except Exception as exc:  # noqa: BLE001 - surface any internal failure to Claude
+                t = self.store.get(task.id)
+                t.status = TaskStatus.AGENT_ERROR
+                t.last_error = f"error interno: {type(exc).__name__}: {exc}"
+                self.store.save(t)
+            finally:
+                self._procs.pop(task.id, None)
+
+        th = threading.Thread(target=_target, name=f"cgm-{task.id}", daemon=True)
+        self._stops[task.id] = stop
+        self._threads[task.id] = th
+        th.start()
+
+    def run_task(self, task_id: str, wait_seconds: float = 540) -> str:
+        with self._lock:
+            task = self._get(task_id)
+            if self._alive(task_id):
+                raise ToolError(f"{task_id} ya está corriendo; usa wait_task")
+            if task.status == TaskStatus.CREATED:
+                task.outer_round = max(task.outer_round, 1)
+            elif task.status not in (TaskStatus.INTERRUPTED, TaskStatus.RUNNING):
+                hint = " (usa submit_review con verdict='revise')" if task.status in REVIEWABLE else ""
+                raise ToolError(f"run_task no aplica en estado {task.status.value}{hint}")
+            task.status = TaskStatus.RUNNING
+            self.store.save(task)
+            self._start(task)
+        return self.wait_task(task_id, wait_seconds)
+
+    def wait_task(self, task_id: str, wait_seconds: float = 540) -> str:
+        task = self._get(task_id)
+        th = self._threads.get(task_id)
+        if th is not None:
+            th.join(timeout=max(0.0, wait_seconds))
+            if th.is_alive():
+                task = self._get(task_id)
+                it = sum(1 for h in task.history if h.round == task.outer_round) + 1
+                return (f"task {task_id}: running (ronda {task.outer_round}, iter {it}). "
+                        "Llama wait_task de nuevo.")
+        return self._report(self._get(task_id))
+
+    # ---------- review ----------
+    def submit_review(
+        self, task_id: str, verdict: Literal["approve", "revise", "reject"],
+        ac_results: dict[str, Literal["pass", "fail"]] | None = None,
+        feedback: list[dict] | None = None, extra_rounds: int = 0, wait_seconds: float = 540,
+    ) -> str:
+        with self._lock:
+            task = self._get(task_id)
+            if self._alive(task_id) or task.status not in REVIEWABLE:
+                raise ToolError(f"submit_review no aplica en estado {task.status.value}")
+            for ac_id, result in (ac_results or {}).items():
+                try:
+                    ac = task.ac(ac_id)
+                except KeyError:
+                    raise ToolError(f"AC desconocido: {ac_id}") from None
+                if ac.type != "review":
+                    raise ToolError(f"{ac_id} es tipo command: solo los checks lo marcan")
+                ac.status = result
+
+            if verdict == "approve":
+                pending = [ac.id for ac in task.acceptance_criteria if ac.status != "pass"]
+                if pending or task.status == TaskStatus.CONFLICT:
+                    self.store.save(task)
+                    raise ToolError("no se puede aprobar; ACs sin pass: " + (", ".join(pending) or "conflicto pendiente"))
+                task.status = TaskStatus.APPROVED
+                self.store.save(task)
+                return f"{task_id}: approved. Llama finish_task (merge|keep|discard)."
+            if verdict == "reject":
+                task.status = TaskStatus.REJECTED
+                self.store.save(task)
+                return f"{task_id}: rejected. Llama finish_task (keep|discard) para limpiar el worktree."
+            if verdict != "revise":
+                raise ToolError(f"verdict inválido: {verdict}")
+
+            task.max_outer_rounds += max(0, extra_rounds)
+            if task.outer_round >= task.max_outer_rounds:
+                self.store.save(task)
+                return (f"{task_id}: budget_exhausted ({task.outer_round}/{task.max_outer_rounds} rondas). "
+                        "Decide reject, o revise con extra_rounds>0.")
+            try:
+                fb = [Feedback.model_validate(f) for f in (feedback or [])]
+            except ValidationError as exc:
+                raise ToolError(f"feedback inválido: {exc.errors()[0].get('msg')}") from None
+            if task.conflict_files:
+                fb.insert(0, Feedback(comment=(
+                    f"Hay un merge en curso con '{task.base_branch}' con conflictos en: "
+                    f"{', '.join(task.conflict_files)}. Resuelve el conflicto en esos archivos eliminando "
+                    "los marcadores <<<<<<< ======= >>>>>>> y conservando ambas intenciones.")))
+                task.conflict_files = []
+            task.feedback = fb
+            task.outer_round += 1
+            for ac in task.acceptance_criteria:
+                if ac.type == "review":
+                    ac.status = "pending"
+            task.status = TaskStatus.RUNNING
+            self.store.save(task)
+            self._start(task)
+        return self.wait_task(task_id, wait_seconds)
+
+    # ---------- finish ----------
+    def finish_task(self, task_id: str, action: Literal["merge", "keep", "discard"]) -> str:
+        task = self._get(task_id)
+        if task.status in FINAL:
+            raise ToolError(f"{task_id} ya está cerrada ({task.status.value})")
+        repo, wt = Path(task.repo_path), Path(task.worktree_path)
+        if action == "discard":
+            self._stop_task(task_id)
+            git_ops.remove_worktree(repo, wt, task.branch, delete_branch=True)
+            task = self._get(task_id)
+            task.status = TaskStatus.DISCARDED
+            self.store.save(task)
+            return f"{task_id}: discarded (worktree y rama {task.branch} eliminados)."
+        if self._alive(task_id):
+            raise ToolError(f"{task_id} está corriendo; espera o usa discard")
+        if action == "keep":
+            git_ops.remove_worktree(repo, wt, task.branch, delete_branch=False)
+            task.status = TaskStatus.KEPT
+            self.store.save(task)
+            return f"{task_id}: kept. La rama {task.branch} queda en tu repo; worktree eliminado."
+        if action != "merge":
+            raise ToolError(f"acción inválida: {action}")
+        if task.status != TaskStatus.APPROVED:
+            raise ToolError(f"merge requiere estado approved (actual: {task.status.value})")
+        if git_ops.current_branch(repo) != task.base_branch or not git_ops.is_clean(repo):
+            return (f"{task_id}: merge_blocked. Tu repo debe estar limpio y en la rama '{task.base_branch}' "
+                    f"(actual: '{git_ops.current_branch(repo)}', limpio: {git_ops.is_clean(repo)}). No se tocó nada.")
+
+        before = git_ops.head_commit(wt)
+        if not git_ops.merge_base_into(wt, task.base_branch, abort_on_conflict=False):
+            task.conflict_files = git_ops.conflicted_files(wt)
+            task.status = TaskStatus.CONFLICT
+            self.store.save(task)
+            return (f"{task_id}: conflict al integrar '{task.base_branch}' en {', '.join(task.conflict_files)}. "
+                    "Usa submit_review(verdict='revise') para que Gemini lo resuelva.")
+        if git_ops.head_commit(wt) != before:
+            run_checks(task.acceptance_criteria, wt, self.settings.ac_shell, self.settings.bash_path)
+            failed = [ac.id for ac in task.acceptance_criteria if ac.type == "command" and ac.status == "fail"]
+            if failed:
+                task.status = TaskStatus.CHECKS_FAILED
+                self.store.save(task)
+                return self._report(task, [f"Tras integrar '{task.base_branch}' fallan: {', '.join(failed)}. "
+                                           "Usa submit_review(revise)."])
+        body = "\n".join(f"- {ac.id} [{ac.type}] {ac.status}: {ac.description}" for ac in task.acceptance_criteria)
+        try:
+            sha = git_ops.squash_merge(repo, task.branch, f"{task.title} ({task.branch})\n\n{body}")
+        except git_ops.GitError as exc:
+            return f"{task_id}: merge_blocked ({exc}). No se creó commit."
+        git_ops.remove_worktree(repo, wt, task.branch, delete_branch=True)
+        task.status = TaskStatus.MERGED
+        self.store.save(task)
+        return f"{task_id}: merged en '{task.base_branch}' como {sha[:10]} (squash). Worktree y rama eliminados."
+
+    # ---------- inspection ----------
+    def get_diff(self, task_id: str, path: str | None = None, max_lines: int = 200) -> str:
+        task = self._get(task_id)
+        wt = Path(task.worktree_path)
+        if not wt.exists():
+            raise ToolError(f"el worktree de {task_id} ya no existe (estado {task.status.value})")
+        out = git_ops.diff(wt, task.work_base or task.base_commit, path, max_lines)
+        return out or "(sin cambios)"
+
+    def get_log(self, task_id: str, round: int, iteration: int, tail_lines: int = 80) -> str:
+        self._get(task_id)
+        log = self.settings.runs_dir / task_id / f"r{round}-i{iteration}.log"
+        if not log.is_file():
+            raise ToolError(f"no hay log para {task_id} ronda {round} iter {iteration}")
+        return tail(log.read_text(encoding="utf-8", errors="replace"), tail_lines) or "(log vacío)"
+
+    def list_tasks(self, repo_path: str | None = None) -> str:
+        repo = str(Path(repo_path).expanduser().resolve()) if repo_path else None
+        tasks = self.store.list(repo)
+        if not tasks:
+            return "(sin tareas)"
+        return "\n".join(
+            f"{t.id}  {t.status.value:<14} ronda {t.outer_round}/{t.max_outer_rounds}  {t.title[:60]}"
+            for t in tasks[:50]
+        )
+
+    # ---------- shutdown ----------
+    def _stop_task(self, task_id: str) -> None:
+        stop = self._stops.get(task_id)
+        if stop:
+            stop.set()
+        proc = self._procs.get(task_id)
+        if proc and proc.poll() is None:
+            kill_tree(proc.pid)
+        th = self._threads.get(task_id)
+        if th:
+            th.join(timeout=15)
+
+    def shutdown(self) -> None:
+        for task_id in list(self._threads):
+            if self._alive(task_id):
+                self._stop_task(task_id)
+        self.store.mark_interrupted()
