@@ -83,5 +83,6 @@ Las pruebas usan un `agy` falso ([tests/fake_agy.py](tests/fake_agy.py)); no gas
 
 ## Estado verificado
 
-- Suite automatizada con `agy` simulado: verde.
-- Prueba real con `agy` + AI Pro: **pendiente** (requiere instalar `agy` e iniciar sesión). Al hacerla, confirma con `agy --help` que `-p` acepta el prompt y ajusta `agy_args` si hace falta.
+- Suite automatizada con `agy` simulado: verde (incluye una prueba sobre el transporte stdio real).
+- Prueba real (2026-11-30, Windows 11, `agy` 1.5.20, cuenta AI Pro, flags por defecto): tarea *fizzbuzz* con un test de aceptación sembrado y un AC de revisión. Gemini implementó en 1 iteración (~110 s), AC-1 pasó, reporte de 460 caracteres, `approve` + `merge` produjo un único commit squash en `main` y limpió worktree y rama.
+- Con `agy` 1.5.20 los argumentos por defecto (`-p "<instrucción>"`) bastan: en modo print `agy` edita archivos y ejecuta comandos sin pedir confirmación. Para más aislamiento puedes añadir `"--sandbox"` a `agy_args`.
