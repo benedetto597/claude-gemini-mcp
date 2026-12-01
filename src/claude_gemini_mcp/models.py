@@ -1,0 +1,109 @@
+"""Domain models (Pydantic v2)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+ShellName = Literal["bash", "powershell", "cmd"]
+ACStatus = Literal["pending", "pass", "fail"]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class AcceptanceCriterion(BaseModel):
+    id: str = Field(pattern=r"^AC-\d+$")
+    description: str
+    type: Literal["command", "review"]
+    command: str | None = None
+    shell: ShellName | None = None
+    timeout_s: int = 300
+    status: ACStatus = "pending"
+    last_output: str = ""
+
+    @model_validator(mode="after")
+    def _command_iff_command_type(self):
+        if self.type == "command" and not self.command:
+            raise ValueError(f"{self.id}: type 'command' requiere 'command'")
+        if self.type == "review" and self.command:
+            raise ValueError(f"{self.id}: type 'review' no admite 'command'")
+        return self
+
+
+class TaskStatus(StrEnum):
+    CREATED = "created"
+    SETUP_ERROR = "setup_error"
+    RUNNING = "running"
+    CHECKS_PASSED = "checks_passed"
+    CHECKS_FAILED = "checks_failed"
+    AGENT_ERROR = "agent_error"
+    INTERRUPTED = "interrupted"
+    CONFLICT = "conflict"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    MERGED = "merged"
+    KEPT = "kept"
+    DISCARDED = "discarded"
+
+
+class Feedback(BaseModel):
+    ac_id: str | None = None
+    comment: str
+
+
+class IterationRecord(BaseModel):
+    round: int
+    iteration: int
+    commit: str | None
+    agent_ok: bool
+    summary: str = ""
+    failed_acs: list[str] = Field(default_factory=list)
+    protected_violations: list[str] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+
+
+class Task(BaseModel):
+    id: str
+    repo_path: str
+    base_branch: str
+    base_commit: str
+    branch: str
+    worktree_path: str
+    title: str
+    spec: str
+    acceptance_criteria: list[AcceptanceCriterion]
+    context_files: list[str] = Field(default_factory=list)
+    protected_paths: list[str] = Field(default_factory=list)
+    max_inner_iterations: int = Field(default=3, ge=1)
+    max_outer_rounds: int = Field(default=3, ge=1)
+    outer_round: int = 0
+    status: TaskStatus = TaskStatus.CREATED
+    feedback: list[Feedback] = Field(default_factory=list)
+    history: list[IterationRecord] = Field(default_factory=list)
+    last_error: str = ""
+    created_at: str = Field(default_factory=_now)
+    updated_at: str = Field(default_factory=_now)
+
+    @field_validator("acceptance_criteria")
+    @classmethod
+    def _unique_ids(cls, v: list[AcceptanceCriterion]):
+        ids = [ac.id for ac in v]
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        if dupes:
+            raise ValueError(f"IDs de AC duplicados: {', '.join(dupes)}")
+        if not v:
+            raise ValueError("Se requiere al menos un criterio de aceptación")
+        return v
+
+    def ac(self, ac_id: str) -> AcceptanceCriterion:
+        for ac in self.acceptance_criteria:
+            if ac.id == ac_id:
+                return ac
+        raise KeyError(ac_id)
+
+    def touch(self) -> None:
+        self.updated_at = _now()
