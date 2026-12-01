@@ -66,6 +66,8 @@ El prompt completo para Gemini se escribe en `<worktree>/.cgm/prompt.md` y `agy`
 - Archivos protegidos (y `seed_files`) modificados por Gemini se revierten y se reportan.
 - `copy_untracked` (p. ej. `.env`) y lo que cree `setup_command` nunca se commitean.
 - Presupuestos: 3 iteraciones internas × 3 rondas por defecto.
+- Varias sesiones de Claude Code pueden compartir el estado: cada tarea en curso registra el PID de su sesión, y las demás no la interrumpen ni la relanzan. Los IDs se reservan de forma atómica.
+- En Windows, `agy` y los checks corren dentro de un Job Object: si el servidor muere (aunque sea forzado), sus procesos hijos mueren con él.
 
 ## Seguridad
 

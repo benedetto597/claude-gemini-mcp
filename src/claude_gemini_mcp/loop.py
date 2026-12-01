@@ -20,7 +20,7 @@ def matches_protected(path: str, patterns: list[str]) -> bool:
         pat = pat.replace("\\", "/")
         if path == pat or fnmatch(path, pat):
             return True
-        if pat.endswith("/") and path.startswith(pat):
+        if path.startswith(pat.rstrip("/") + "/"):
             return True
     return False
 
@@ -78,7 +78,11 @@ def run_inner_loop(
             git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{i})", task.local_only_paths)
         after = git_ops.head_commit(wt)
 
-        run_checks(task.acceptance_criteria, wt, settings.ac_shell, settings.bash_path)
+        run_checks(task.acceptance_criteria, wt, settings.ac_shell, settings.bash_path, on_start)
+        if should_stop():
+            task.status = TaskStatus.INTERRUPTED
+            store.save(task)
+            return task
         failed = [ac.id for ac in task.acceptance_criteria if ac.type == "command" and ac.status == "fail"]
         task.history.append(IterationRecord(
             round=rnd, iteration=i, commit=after if after != before else None, agent_ok=True,

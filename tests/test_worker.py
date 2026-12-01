@@ -98,3 +98,22 @@ def test_run_agent_cgm_dir_is_self_ignoring(git_repo, fake_agy):
     worker.run_agent(make_task(git_repo), "p", settings, git_repo.parent / "l.log")
     status = subprocess.run(["git", "status", "--porcelain"], cwd=git_repo, capture_output=True, text=True).stdout
     assert ".cgm" not in status
+
+
+def test_run_agent_resolves_cmd_shim_on_windows(tmp_path, fake_agy, monkeypatch):
+    import os
+    import sys
+    if sys.platform != "win32":
+        import pytest
+        pytest.skip("Windows only")
+    from conftest import FAKE_AGY
+    settings, set_calls, _ = fake_agy
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "fakeagy.cmd").write_text(f'@"{sys.executable}" "{FAKE_AGY}" %*\r\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    s = dataclasses.replace(settings, agy_path="fakeagy", agy_args=["{prompt_file}"])
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    res = worker.run_agent(make_task(wt), "p", s, tmp_path / "l.log")
+    assert res.ok, res.error

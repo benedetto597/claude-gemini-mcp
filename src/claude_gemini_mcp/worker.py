@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from importlib import resources
@@ -121,14 +122,18 @@ def run_agent(
     (prompt_file.parent / ".gitignore").write_text("*\n", encoding="utf-8")
     prompt_file.write_text(prompt, encoding="utf-8")
     argv = build_agy_argv(settings, prompt_file)
+    argv[0] = shutil.which(argv[0]) or argv[0]  # honours PATHEXT (.cmd/.bat shims) on Windows
     try:
         res = run_process(argv, worktree, settings.agy_timeout_s, log_path=log_path, on_start=on_start)
-    except (FileNotFoundError, PermissionError, OSError) as exc:
+    except FileNotFoundError:
         return AgentResult(
             ok=False, exit_code=None, timed_out=False, summary="",
             error=(f"agy no encontrado en '{settings.agy_path}'. Instálalo e inicia sesión (agy) "
-                   f"o ajusta agy_path en config.toml. ({type(exc).__name__})"),
+                   "o ajusta agy_path en config.toml."),
         )
+    except OSError as exc:
+        return AgentResult(ok=False, exit_code=None, timed_out=False, summary="",
+                           error=f"no se pudo ejecutar agy ('{settings.agy_path}'): {exc}")
     summary, report, questions = parse_agent_output(res.output)
     if res.timed_out:
         return AgentResult(False, None, True, summary, report, questions,

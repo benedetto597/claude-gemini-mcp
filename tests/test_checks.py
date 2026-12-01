@@ -81,3 +81,34 @@ def test_run_process_stdin_and_log(tmp_path):
 def test_bash_runs_in_cwd(tmp_path):
     r = checks.run_command("echo x > marker.txt", tmp_path, "bash", None, 30)
     assert r.ok and (tmp_path / "marker.txt").exists()
+
+
+@pytest.mark.skipif(not WIN, reason="Windows only")
+def test_children_die_when_parent_is_hard_killed(tmp_path):
+    import subprocess
+    script = tmp_path / "parent.py"
+    pidfile = tmp_path / "child.pid"
+    script.write_text(
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from claude_gemini_mcp.proc import run_process\n"
+        f"pf = Path(r'{pidfile}')\n"
+        "run_process([sys.executable, '-c', 'import time; time.sleep(60)'], Path('.'), 120,\n"
+        "            on_start=lambda p: pf.write_text(str(p.pid)))\n", encoding="utf-8")
+    parent = subprocess.Popen([sys.executable, str(script)], cwd=tmp_path)
+    for _ in range(100):
+        if pidfile.exists() and pidfile.read_text():
+            break
+        time.sleep(0.1)
+    child = int(pidfile.read_text())
+    parent.kill()
+    parent.wait()
+    from claude_gemini_mcp.proc import pid_alive
+    for _ in range(50):
+        if not pid_alive(child):
+            break
+        time.sleep(0.1)
+    alive = pid_alive(child)
+    if alive:
+        subprocess.run(["taskkill", "/F", "/PID", str(child)], capture_output=True)
+    assert not alive

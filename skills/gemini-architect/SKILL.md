@@ -21,6 +21,7 @@ Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y aprue
   - Prefiere `type: "command"`: tests, linters, scripts. Pasa si sale con código 0. Sintaxis Git Bash por defecto (`shell` por AC: `bash|powershell|cmd`).
   - Usa `type: "review"` solo para lo no automatizable (legibilidad, diseño, UX). Esos los juzgas tú.
 - Tests de aceptación: si los escribes tú, pásalos en `seed_files` (`{ruta: contenido}`); quedan **protegidos** y Gemini no puede alterarlos. Si dejas que Gemini escriba los tests, revisa esos archivos en el diff antes de aprobar.
+- `protected_paths`: archivos, directorios (`tests` protege todo `tests/…`) o globs (`tests/*.py`). Gemini no puede modificarlos; si lo intenta, se revierte y aparece en Avisos.
 - Entorno: `setup_command` (p. ej. `python -m venv .venv && .venv/Scripts/pip install -e .[dev]`) y `copy_untracked` (p. ej. `[".env"]`; nunca se commitean). Los comandos de los ACs corren en la raíz del worktree.
 
 ## 2. Ejecuta

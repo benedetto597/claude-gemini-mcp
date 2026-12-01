@@ -88,6 +88,7 @@ class Task(BaseModel):
     feedback: list[Feedback] = Field(default_factory=list)
     history: list[IterationRecord] = Field(default_factory=list)
     last_error: str = ""
+    owner_pid: int | None = None
     created_at: str = Field(default_factory=_now)
     updated_at: str = Field(default_factory=_now)
 

@@ -214,3 +214,47 @@ def test_get_diff_log_and_list(orch, git_repo):
     assert tid in o.list_tasks()
     with pytest.raises(ToolError):
         o.get_log(tid, 9, 9)
+
+
+def test_discard_during_checks_is_final_and_fast(orch, git_repo):
+    o, _, _ = orch
+    tid, _ = create(o, git_repo, [ac_cmd(1, "sleep 25; exit 1")])
+    o.run_task(tid, wait_seconds=3)
+    start = time.monotonic()
+    o.finish_task(tid, "discard")
+    assert time.monotonic() - start < 12
+    time.sleep(1)
+    t = o.store.get(tid)
+    assert t.status == TaskStatus.DISCARDED
+    assert not Path(t.worktree_path).exists()
+
+
+def test_run_task_rejected_when_owned_by_other_live_process(orch, git_repo):
+    import os
+    o, _, _ = orch
+    tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
+    t = o.store.get(tid)
+    t.status = TaskStatus.RUNNING
+    t.owner_pid = os.getppid()
+    o.store.save(t)
+    with pytest.raises(ToolError, match="otra sesión"):
+        o.run_task(tid, wait_seconds=0)
+
+
+def test_existing_branch_gives_tool_error_and_next_id_works(orch, git_repo):
+    o, _, _ = orch
+    git(git_repo, "branch", "gemini/T-0001")
+    with pytest.raises(ToolError, match="gemini/T-0001"):
+        o.create_task(str(git_repo), "t", "s", [ac_cmd(1, "true")])
+    tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
+    assert tid == "T-0002"
+
+
+def test_get_diff_and_log_capped_by_chars(orch, git_repo):
+    o, set_calls, _ = orch
+    huge = "x" * 1_000_000
+    set_calls([{"writes": {"min.js": huge}, "stdout": huge + "\n"}])
+    tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
+    o.run_task(tid, wait_seconds=60)
+    assert len(o.get_diff(tid)) <= 12_100
+    assert len(o.get_log(tid, 1, 1)) <= 12_100

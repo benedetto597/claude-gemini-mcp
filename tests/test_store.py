@@ -22,8 +22,9 @@ def store(tmp_path):
 
 def test_next_id_sequential(store):
     assert store.next_id() == "T-0001"
-    make_task(store)
     assert store.next_id() == "T-0002"
+    make_task(store)
+    assert store.next_id() == "T-0004"
 
 
 def test_save_get_roundtrip(store):
@@ -53,3 +54,41 @@ def test_mark_interrupted_only_running(store):
     make_task(store, status=TaskStatus.CHECKS_PASSED)
     assert store.mark_interrupted() == [r.id]
     assert store.get(r.id).status == TaskStatus.INTERRUPTED
+
+
+def test_next_id_unique_across_store_instances(tmp_path):
+    s1, s2 = TaskStore(tmp_path / "db"), TaskStore(tmp_path / "db")
+    assert s1.next_id() != s2.next_id()
+
+
+def test_save_never_overwrites_final_status(store):
+    t = make_task(store)
+    stale = store.get(t.id)
+    t.status = TaskStatus.DISCARDED
+    store.save(t)
+    stale.status = TaskStatus.INTERRUPTED
+    store.save(stale)
+    assert store.get(t.id).status == TaskStatus.DISCARDED
+
+
+def test_mark_interrupted_skips_tasks_owned_by_live_process(store):
+    import os
+    t = make_task(store, status=TaskStatus.RUNNING)
+    t.owner_pid = os.getpid()
+    store.save(t)
+    dead = make_task(store, status=TaskStatus.RUNNING)
+    dead.owner_pid = 999_999_9
+    store.save(dead)
+    assert store.mark_interrupted() == [dead.id]
+    assert store.get(t.id).status == TaskStatus.RUNNING
+
+
+def test_ids_continue_after_legacy_db_without_ids_table(tmp_path):
+    import sqlite3
+    db = tmp_path / "legacy.db"
+    s = TaskStore(db)
+    make_task(s)
+    make_task(s)
+    with sqlite3.connect(db) as c:
+        c.execute("DROP TABLE ids")
+    assert TaskStore(db).next_id() == "T-0003"

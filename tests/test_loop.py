@@ -110,3 +110,8 @@ def test_should_stop_interrupts(setup):
     t = make([cmd("AC-1", "test -f never.txt")])
     t = run_inner_loop(t, settings, store, should_stop=lambda: True)
     assert t.status == TaskStatus.INTERRUPTED
+
+
+def test_matches_protected_dir_without_trailing_slash():
+    assert matches_protected("tests/test_a.py", ["tests"])
+    assert not matches_protected("tests_other/a.py", ["tests"])

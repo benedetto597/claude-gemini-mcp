@@ -26,6 +26,80 @@ class ProcResult:
         return self.exit_code == 0 and not self.timed_out
 
 
+if WIN:
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CreateJobObjectW.restype = wintypes.HANDLE
+    _k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    _k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOps", "WriteOps", "OtherOps", "ReadBytes",
+                                                    "WriteBytes", "OtherBytes")]
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+_job_handle = None
+_job_lock = threading.Lock()
+
+
+def _job() -> int | None:
+    """Job object with KILL_ON_JOB_CLOSE: children die when this server process dies, even if hard-killed."""
+    global _job_handle
+    with _job_lock:
+        if _job_handle is None and WIN:
+            handle = _k32.CreateJobObjectW(None, None)
+            if handle:
+                info = _ExtendedLimits()
+                info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if _k32.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    _job_handle = handle
+        return _job_handle
+
+
+def _assign_to_job(proc: subprocess.Popen) -> None:
+    job = _job()
+    if job:
+        _k32.AssignProcessToJobObject(job, int(proc._handle))  # best effort
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    if WIN:
+        handle = _k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = wintypes.DWORD()
+        ok = _k32.GetExitCodeProcess(handle, ctypes.byref(code))
+        _k32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def kill_tree(pid: int) -> None:
     if WIN:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
@@ -57,6 +131,8 @@ def run_process(
         text=True, encoding="utf-8", errors="replace",
         env={**os.environ, **(env or {})}, **kwargs,
     )
+    if WIN:
+        _assign_to_job(proc)
     if on_start:
         on_start(proc)
 

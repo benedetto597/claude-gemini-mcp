@@ -1,6 +1,7 @@
 """Task lifecycle: create → run (background inner loop) → review → finish."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import threading
@@ -14,12 +15,13 @@ from .checks import run_checks, run_command, tail
 from .config import Settings
 from .loop import run_inner_loop
 from .models import AcceptanceCriterion, Feedback, Task, TaskStatus
-from .proc import kill_tree
+from .proc import kill_tree, pid_alive
 from .report import build_report
 from .store import TaskStore
 from .worker import AgentRunner, run_agent
 
 SETUP_TIMEOUT_S = 900
+DETAIL_MAX_CHARS = 12_000
 REVIEWABLE = {TaskStatus.CHECKS_PASSED, TaskStatus.CHECKS_FAILED, TaskStatus.AGENT_ERROR, TaskStatus.CONFLICT}
 FINAL = {TaskStatus.MERGED, TaskStatus.KEPT, TaskStatus.DISCARDED}
 
@@ -55,6 +57,18 @@ class Orchestrator:
     def _alive(self, task_id: str) -> bool:
         th = self._threads.get(task_id)
         return th is not None and th.is_alive()
+
+    def _foreign_owner(self, task: Task) -> int | None:
+        """PID of another live process running this task, if any."""
+        if task.status == TaskStatus.RUNNING and task.owner_pid not in (None, os.getpid())                 and pid_alive(task.owner_pid):
+            return task.owner_pid
+        return None
+
+    def _ensure_local(self, task: Task) -> None:
+        pid = self._foreign_owner(task)
+        if pid:
+            raise ToolError(f"{task.id} está corriendo en otra sesión de Claude Code (pid {pid}); "
+                            "gestiónala desde esa sesión o espera a que termine")
 
     def _report(self, task: Task, notes: list[str] | None = None) -> str:
         wt = Path(task.worktree_path)
@@ -96,7 +110,10 @@ class Orchestrator:
                 )
             except ValidationError as exc:
                 raise ToolError(f"tarea inválida: {exc.errors()[0].get('msg')}") from None
-            git_ops.create_worktree(repo, wt, task.branch, base)
+            try:
+                git_ops.create_worktree(repo, wt, task.branch, base)
+            except git_ops.GitError as exc:
+                raise ToolError(f"no se pudo crear el worktree/rama {task.branch}: {exc}") from None
             self.store.save(task)
 
         lines = [f"{tid} creada · rama {task.branch} · worktree {wt}"]
@@ -139,6 +156,8 @@ class Orchestrator:
 
     # ---------- run / wait ----------
     def _start(self, task: Task) -> None:
+        task.owner_pid = os.getpid()
+        self.store.save(task)
         stop = threading.Event()
 
         def _target() -> None:
@@ -166,6 +185,7 @@ class Orchestrator:
             task = self._get(task_id)
             if self._alive(task_id):
                 raise ToolError(f"{task_id} ya está corriendo; usa wait_task")
+            self._ensure_local(task)
             if task.status == TaskStatus.CREATED:
                 task.outer_round = max(task.outer_round, 1)
             elif task.status not in (TaskStatus.INTERRUPTED, TaskStatus.RUNNING):
@@ -186,7 +206,11 @@ class Orchestrator:
                 it = sum(1 for h in task.history if h.round == task.outer_round) + 1
                 return (f"task {task_id}: running (ronda {task.outer_round}, iter {it}). "
                         "Llama wait_task de nuevo.")
-        return self._report(self._get(task_id))
+        task = self._get(task_id)
+        pid = self._foreign_owner(task)
+        if pid:
+            return f"task {task_id}: running en otra sesión de Claude Code (pid {pid})."
+        return self._report(task)
 
     # ---------- review ----------
     def submit_review(
@@ -252,6 +276,7 @@ class Orchestrator:
         task = self._get(task_id)
         if task.status in FINAL:
             raise ToolError(f"{task_id} ya está cerrada ({task.status.value})")
+        self._ensure_local(task)
         repo, wt = Path(task.repo_path), Path(task.worktree_path)
         if action == "discard":
             self._stop_task(task_id)
@@ -307,6 +332,8 @@ class Orchestrator:
         if not wt.exists():
             raise ToolError(f"el worktree de {task_id} ya no existe (estado {task.status.value})")
         out = git_ops.diff(wt, task.work_base or task.base_commit, path, max_lines)
+        if len(out) > DETAIL_MAX_CHARS:
+            out = out[:DETAIL_MAX_CHARS] + "\n" + git_ops.TRUNC_MARKER
         return out or "(sin cambios)"
 
     def get_log(self, task_id: str, round: int, iteration: int, tail_lines: int = 80) -> str:
@@ -314,7 +341,10 @@ class Orchestrator:
         log = self.settings.runs_dir / task_id / f"r{round}-i{iteration}.log"
         if not log.is_file():
             raise ToolError(f"no hay log para {task_id} ronda {round} iter {iteration}")
-        return tail(log.read_text(encoding="utf-8", errors="replace"), tail_lines) or "(log vacío)"
+        out = tail(log.read_text(encoding="utf-8", errors="replace"), tail_lines)
+        if len(out) > DETAIL_MAX_CHARS:
+            out = f"{git_ops.TRUNC_MARKER} " + out[-DETAIL_MAX_CHARS:]
+        return out or "(log vacío)"
 
     def list_tasks(self, repo_path: str | None = None) -> str:
         repo = str(Path(repo_path).expanduser().resolve()) if repo_path else None
@@ -342,4 +372,4 @@ class Orchestrator:
         for task_id in list(self._threads):
             if self._alive(task_id):
                 self._stop_task(task_id)
-        self.store.mark_interrupted()
+        self.store.mark_interrupted(include_pid=os.getpid())
