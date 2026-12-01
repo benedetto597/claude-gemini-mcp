@@ -28,3 +28,4 @@ claude_gemini_mcp = ["prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
