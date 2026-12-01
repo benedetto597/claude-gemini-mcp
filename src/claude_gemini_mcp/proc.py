@@ -102,7 +102,7 @@ def pid_alive(pid: int | None) -> bool:
 
 def kill_tree(pid: int) -> None:
     if WIN:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, stdin=subprocess.DEVNULL)
     else:
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)

@@ -22,7 +22,7 @@ class FileStat:
 
 def _run(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
     proc = subprocess.run(
-        ["git", *args], cwd=str(cwd), capture_output=True, text=True,
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, stdin=subprocess.DEVNULL,
         encoding="utf-8", errors="replace",
     )
     if check and proc.returncode != 0:
