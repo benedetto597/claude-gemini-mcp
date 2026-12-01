@@ -117,6 +117,8 @@ def run_agent(
     worktree = Path(task.worktree_path)
     prompt_file = worktree / ".cgm" / "prompt.md"
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    # Self-ignoring dir: keeps .cgm/ out of `git status` without touching repo config.
+    (prompt_file.parent / ".gitignore").write_text("*\n", encoding="utf-8")
     prompt_file.write_text(prompt, encoding="utf-8")
     argv = build_agy_argv(settings, prompt_file)
     try:
