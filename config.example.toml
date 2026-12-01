@@ -1,0 +1,26 @@
+# claude-gemini-mcp — configuración (copiar a ~/.claude-gemini-mcp/config.toml)
+# Todas las claves son opcionales; los valores mostrados son los predeterminados.
+
+# Ejecutable de Antigravity CLI (ruta absoluta si no está en PATH)
+# agy_path = "agy"
+
+# Argumentos para agy. Placeholders: {prompt_file} (ruta absoluta del prompt), {model}
+# El prompt completo se escribe en <worktree>/.cgm/prompt.md.
+# Verifica los flags con `agy --help` (p. ej. añadir "--mode", "auto").
+# agy_args = ["-p", "Lee y ejecuta las instrucciones de .cgm/prompt.md. Trabaja solo en este directorio."]
+
+# Modelo de agy (ver `agy models`). Si se define y ningún arg usa {model}, se antepone --model <model>.
+# model = "gemini-3-pro"
+
+# Tiempo máximo por invocación de agy (segundos)
+# agy_timeout_s = 1200
+
+# Shell por defecto para los ACs tipo command y setup_command: "bash" (Git Bash) | "powershell" | "cmd"
+# ac_shell = "bash"
+# bash_path = "C:/Program Files/Git/bin/bash.exe"
+
+# Tope de caracteres de los reportes devueltos a Claude
+# report_max_chars = 3000
+
+# Plantilla propia para el prompt del obrero (string.Template)
+# prompt_template = "C:/ruta/a/worker.md"

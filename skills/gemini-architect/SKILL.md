@@ -1,0 +1,57 @@
+---
+name: gemini-architect
+description: Usa esta skill cuando haya que implementar código con criterios verificables y convenga delegar el trabajo a Gemini para ahorrar cuota de Claude ("delega a Gemini", "usa gemini como obrero", "que Gemini lo implemente", features, bugfixes o refactors medianos con tests). Claude actúa como arquitecto (spec + criterios de aceptación + revisión) y Gemini (Antigravity CLI) como obrero, vía el MCP gemini-worker.
+---
+
+# Gemini architect
+
+Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y apruebas. Gemini es el **obrero**: escribe el código en una rama/worktree aislado. Herramientas del MCP `gemini-worker`.
+
+**Objetivo: gastar poca cuota de Claude.** No leas lo que Gemini produce salvo lo necesario para juzgar.
+
+## Cuándo delegar
+
+- Sí: implementación de más de ~20 líneas, varios archivos, tareas con tests o comandos que verifiquen el resultado.
+- No: cambios de 1–2 líneas, exploración/diagnóstico, decisiones de diseño (eso lo haces tú). Hazlo directo.
+
+## 1. Diseña (tú)
+
+- Lee solo lo necesario del repo para escribir una **spec corta y precisa**: qué cambiar, dónde (archivos), firmas/contratos, restricciones, qué NO tocar.
+- Define **criterios de aceptación** con ID (`AC-1`, `AC-2`…):
+  - Prefiere `type: "command"`: tests, linters, scripts. Pasa si sale con código 0. Sintaxis Git Bash por defecto (`shell` por AC: `bash|powershell|cmd`).
+  - Usa `type: "review"` solo para lo no automatizable (legibilidad, diseño, UX). Esos los juzgas tú.
+- Tests de aceptación: si los escribes tú, pásalos en `seed_files` (`{ruta: contenido}`); quedan **protegidos** y Gemini no puede alterarlos. Si dejas que Gemini escriba los tests, revisa esos archivos en el diff antes de aprobar.
+- `protected_paths`: archivos, directorios (`tests` protege todo `tests/…`) o globs (`tests/*.py`). Gemini no puede modificarlos; si lo intenta, se revierte y aparece en Avisos.
+- Entorno: `setup_command` (p. ej. `python -m venv .venv && .venv/Scripts/pip install -e .[dev]`) y `copy_untracked` (p. ej. `[".env"]`; nunca se commitean). Los comandos de los ACs corren en la raíz del worktree.
+
+## 2. Ejecuta
+
+1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
+2. `run_task(task_id)` → reporte compacto. Si dice `running`, llama `wait_task(task_id)`.
+
+## 3. Revisa (barato)
+
+El reporte trae: archivos tocados (+/−), estado por AC (con cola del error si falló), resumen y preguntas de Gemini, avisos (archivos protegidos revertidos, errores).
+
+- `checks_passed`: abre `get_diff(task_id, path)` **solo** de los archivos clave para juzgar los ACs `review`. No pidas el diff completo de archivos triviales.
+- `checks_failed`: decide si el feedback de los checks basta (revise sin comentario largo) o si hace falta orientar a Gemini (comentario concreto por AC).
+- `agent_error`: mira `get_log(task_id, round, iteration, tail_lines=40)`. Si es `agy no encontrado`/sin sesión, avisa al usuario (debe instalar `agy` e iniciar sesión). No reintentes a ciegas.
+
+`submit_review(task_id, verdict, ac_results?, feedback?)`:
+- `approve`: solo si todos los ACs están en pass (marca los `review` con `ac_results={"AC-3": "pass"}`).
+- `revise`: `feedback=[{"ac_id": "AC-2", "comment": "…"}]` concreto y accionable → nueva ronda automática. Si responde `budget_exhausted`, decide `reject` o `revise` con `extra_rounds=1` (pregúntale al usuario si ya van 3+ rondas).
+- `reject`: el enfoque no sirve; replantea la spec.
+
+## 4. Cierra
+
+`finish_task(task_id, action)`:
+- **Pregunta al usuario antes de `merge`** (squash en su rama base; exige su árbol limpio y en esa rama).
+- `merge_blocked`: dile al usuario qué limpiar o qué rama activar.
+- `conflict`: `submit_review(revise)` para que Gemini resuelva el conflicto; luego approve + merge.
+- `keep`: deja la rama `gemini/T-000N` para revisión manual. `discard`: borra todo.
+
+## Reglas
+
+- Una tarea = un objetivo coherente. Divide trabajos grandes en varias tareas secuenciales.
+- Nunca copies la salida de Gemini al usuario completa; resume.
+- Tú respondes por la calidad: si dudas, `revise`, no `approve`.

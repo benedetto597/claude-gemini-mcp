@@ -1,0 +1,118 @@
+"""FastMCP stdio server exposing the orchestrator to Claude Code."""
+from __future__ import annotations
+
+import atexit
+from functools import partial
+from typing import Callable, Literal
+
+import anyio
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError as MCPToolError
+from pydantic import BaseModel, Field
+
+from .config import load_settings
+from .orchestrator import Orchestrator, ToolError
+from .store import TaskStore
+
+INSTRUCTIONS = (
+    "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: "
+    "write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task "
+    "(or wait_task while running) → read the compact report → get_diff only for files you need → "
+    "submit_review (approve|revise|reject) → finish_task (ask the user before 'merge')."
+)
+
+
+class ACSpec(BaseModel):
+    id: str = Field(description="AC-<n>, e.g. AC-1")
+    description: str
+    type: Literal["command", "review"] = Field(description="command: verified by exit code 0; review: judged by you")
+    command: str | None = Field(default=None, description="Shell command for type=command (Git Bash syntax by default)")
+    shell: Literal["bash", "powershell", "cmd"] | None = None
+    timeout_s: int = 300
+
+
+class FeedbackItem(BaseModel):
+    ac_id: str | None = Field(default=None, description="AC this comment refers to (optional)")
+    comment: str
+
+
+def build_server(orch: Orchestrator) -> FastMCP:
+    mcp = FastMCP("gemini-worker", instructions=INSTRUCTIONS)
+
+    async def call(fn: Callable[[], str]) -> str:
+        try:
+            return await anyio.to_thread.run_sync(fn)
+        except ToolError as exc:
+            raise MCPToolError(str(exc)) from None
+
+    @mcp.tool()
+    async def create_task(
+        repo_path: str, title: str, spec: str, acceptance_criteria: list[ACSpec],
+        context_files: list[str] | None = None, protected_paths: list[str] | None = None,
+        seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
+        setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
+    ) -> str:
+        """Create a Gemini task in an isolated git worktree/branch (gemini/<id>) from the repo's HEAD.
+        seed_files {path: content} are your acceptance tests: committed first and protected from Gemini.
+        copy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps)."""
+        return await call(partial(
+            orch.create_task, repo_path, title, spec, [a.model_dump() for a in acceptance_criteria],
+            context_files, protected_paths, seed_files, copy_untracked, setup_command,
+            max_inner_iterations, max_outer_rounds))
+
+    @mcp.tool()
+    async def run_task(task_id: str, wait_seconds: float = 540) -> str:
+        """Start the automatic inner loop (Gemini works → command checks → retry) and wait up to wait_seconds.
+        Returns the compact report, or 'running' (then call wait_task)."""
+        return await call(partial(orch.run_task, task_id, wait_seconds))
+
+    @mcp.tool()
+    async def wait_task(task_id: str, wait_seconds: float = 540) -> str:
+        """Keep waiting for a running task; returns the compact report when it stops."""
+        return await call(partial(orch.wait_task, task_id, wait_seconds))
+
+    @mcp.tool()
+    async def get_diff(task_id: str, path: str | None = None, max_lines: int = 200) -> str:
+        """Diff of Gemini's changes (optionally one file). Request only what you need to review."""
+        return await call(partial(orch.get_diff, task_id, path, max_lines))
+
+    @mcp.tool()
+    async def get_log(task_id: str, round: int, iteration: int, tail_lines: int = 80) -> str:
+        """Tail of Gemini's raw transcript for one iteration. Use only to diagnose agent_error."""
+        return await call(partial(orch.get_log, task_id, round, iteration, tail_lines))
+
+    @mcp.tool()
+    async def submit_review(
+        task_id: str, verdict: Literal["approve", "revise", "reject"],
+        ac_results: dict[str, Literal["pass", "fail"]] | None = None,
+        feedback: list[FeedbackItem] | None = None, extra_rounds: int = 0, wait_seconds: float = 540,
+    ) -> str:
+        """Your verdict. ac_results marks type=review ACs. approve requires every AC = pass.
+        revise sends feedback to Gemini and runs a new round (returns its report). reject closes the task."""
+        return await call(partial(
+            orch.submit_review, task_id, verdict, ac_results,
+            [f.model_dump() for f in feedback] if feedback else None, extra_rounds, wait_seconds))
+
+    @mcp.tool()
+    async def finish_task(task_id: str, action: Literal["merge", "keep", "discard"]) -> str:
+        """merge: squash into the base branch (approved only; user's tree must be clean). keep: leave the branch.
+        discard: delete worktree and branch. Ask the user before merge."""
+        return await call(partial(orch.finish_task, task_id, action))
+
+    @mcp.tool()
+    async def list_tasks(repo_path: str | None = None) -> str:
+        """List tasks (id, status, round, title)."""
+        return await call(partial(orch.list_tasks, repo_path))
+
+    return mcp
+
+
+def main() -> None:
+    settings = load_settings()
+    for d in (settings.data_dir, settings.runs_dir, settings.worktrees_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    store = TaskStore(settings.db_path)
+    store.mark_interrupted()
+    orch = Orchestrator(settings, store)
+    atexit.register(orch.shutdown)
+    build_server(orch).run()
