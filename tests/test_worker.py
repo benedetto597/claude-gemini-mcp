@@ -90,3 +90,11 @@ def test_run_agent_timeout(tmp_path, fake_agy):
     s = dataclasses.replace(settings, agy_timeout_s=1)
     res = worker.run_agent(make_task(tmp_path), "p", s, tmp_path / "l.log")
     assert not res.ok and res.timed_out and "timeout" in res.error
+
+
+def test_run_agent_cgm_dir_is_self_ignoring(git_repo, fake_agy):
+    import subprocess
+    settings, _, _ = fake_agy
+    worker.run_agent(make_task(git_repo), "p", settings, git_repo.parent / "l.log")
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=git_repo, capture_output=True, text=True).stdout
+    assert ".cgm" not in status

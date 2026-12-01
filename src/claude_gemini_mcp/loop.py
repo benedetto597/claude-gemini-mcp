@@ -1,0 +1,96 @@
+"""Inner loop: Gemini works, deterministic checks judge, repeat within budget."""
+from __future__ import annotations
+
+import subprocess
+from fnmatch import fnmatch
+from pathlib import Path
+from typing import Callable
+
+from . import git_ops
+from .checks import run_checks
+from .config import Settings
+from .models import IterationRecord, Task, TaskStatus
+from .store import TaskStore
+from .worker import AgentRunner, render_prompt, run_agent
+
+
+def matches_protected(path: str, patterns: list[str]) -> bool:
+    path = path.replace("\\", "/")
+    for pat in patterns:
+        pat = pat.replace("\\", "/")
+        if path == pat or fnmatch(path, pat):
+            return True
+        if pat.endswith("/") and path.startswith(pat):
+            return True
+    return False
+
+
+def _failures(task: Task) -> dict[str, str]:
+    return {ac.id: ac.last_output for ac in task.acceptance_criteria
+            if ac.type == "command" and ac.status == "fail"}
+
+
+def run_inner_loop(
+    task: Task,
+    settings: Settings,
+    store: TaskStore,
+    agent_runner: AgentRunner = run_agent,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
+) -> Task:
+    wt = Path(task.worktree_path)
+    rnd = task.outer_round
+    task.status = TaskStatus.RUNNING
+    task.last_error = ""
+    store.save(task)
+    done_in_round = sum(1 for h in task.history if h.round == rnd)
+
+    for i in range(done_in_round + 1, task.max_inner_iterations + 1):
+        if should_stop():
+            task.status = TaskStatus.INTERRUPTED
+            store.save(task)
+            return task
+        before = git_ops.head_commit(wt)
+        prompt = render_prompt(task, _failures(task), settings.prompt_template)
+        log = settings.runs_dir / task.id / f"r{rnd}-i{i}.log"
+        res = agent_runner(task, prompt, settings, log, on_start)
+
+        if should_stop() or not res.ok:
+            git_ops.commit_all(wt, f"gemini: r{rnd} i{i} (incompleto)")
+            task.history.append(IterationRecord(
+                round=rnd, iteration=i, commit=None, agent_ok=False,
+                summary=res.summary or ("interrumpida" if should_stop() else ""),
+                open_questions=res.open_questions,
+            ))
+            if should_stop():
+                task.status = TaskStatus.INTERRUPTED
+            else:
+                task.status = TaskStatus.AGENT_ERROR
+                task.last_error = res.error
+            store.save(task)
+            return task
+
+        git_ops.commit_all(wt, f"gemini: r{rnd} i{i}")
+        violations = [p for p in git_ops.changed_files(wt, before)
+                      if matches_protected(p, task.protected_paths)]
+        if violations:
+            git_ops.restore_paths(wt, violations, before)
+            git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{i})")
+        after = git_ops.head_commit(wt)
+
+        run_checks(task.acceptance_criteria, wt, settings.ac_shell, settings.bash_path)
+        failed = [ac.id for ac in task.acceptance_criteria if ac.type == "command" and ac.status == "fail"]
+        task.history.append(IterationRecord(
+            round=rnd, iteration=i, commit=after if after != before else None, agent_ok=True,
+            summary=res.summary, failed_acs=failed, protected_violations=violations,
+            open_questions=res.open_questions,
+        ))
+        if not failed:
+            task.status = TaskStatus.CHECKS_PASSED
+            store.save(task)
+            return task
+        store.save(task)
+
+    task.status = TaskStatus.CHECKS_FAILED
+    store.save(task)
+    return task

@@ -80,6 +80,11 @@ def files_in_commit(worktree: Path, commit: str) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
+def changed_files(worktree: Path, from_ref: str, to_ref: str = "HEAD") -> list[str]:
+    out = run_git(["diff", "--name-only", "--no-renames", from_ref, to_ref], worktree)
+    return [line for line in out.splitlines() if line]
+
+
 def restore_paths(worktree: Path, paths: list[str], ref: str) -> None:
     for p in paths:
         exists = _run(["cat-file", "-e", f"{ref}:{p}"], worktree, check=False).returncode == 0

@@ -116,3 +116,12 @@ def test_remove_worktree_deletes_branch(git_repo, wt):
 def test_is_git_repo(git_repo, tmp_path):
     assert g.is_git_repo(git_repo)
     assert not g.is_git_repo(tmp_path)
+
+
+def test_changed_files_across_commits(wt):
+    before = g.head_commit(wt)
+    (wt / "a.txt").write_text("a", encoding="utf-8")
+    g.commit_all(wt, "1")
+    (wt / "src" / "app.py").unlink()
+    g.commit_all(wt, "2")
+    assert sorted(g.changed_files(wt, before)) == ["a.txt", "src/app.py"]
