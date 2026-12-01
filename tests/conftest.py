@@ -33,3 +33,27 @@ def git_repo(tmp_path) -> Path:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
     return repo
+
+
+FAKE_AGY = Path(__file__).parent / "fake_agy.py"
+
+
+@pytest.fixture
+def fake_agy(tmp_path, monkeypatch):
+    """Returns (settings, set_calls). set_calls(list_of_call_dicts) writes the scenario."""
+    import json
+    import sys
+
+    scenario = tmp_path / "scenario.json"
+    monkeypatch.setenv("FAKE_AGY_SCENARIO", str(scenario))
+    s = Settings(data_dir=tmp_path / "data", agy_path=sys.executable,
+                 agy_args=[str(FAKE_AGY), "{prompt_file}"], agy_timeout_s=30)
+
+    def set_calls(calls):
+        scenario.write_text(json.dumps({"calls": calls}), encoding="utf-8")
+
+    def prompt(n: int) -> str:
+        return (tmp_path / f"scenario.prompt{n}.md").read_text(encoding="utf-8")
+
+    set_calls([{}])
+    return s, set_calls, prompt
