@@ -74,10 +74,53 @@ def _render(task: Task, files: list[FileStat], notes: list[str], lv: _Level) -> 
     return "\n".join(out)
 
 
+def _format_metrics(task: Task, files: list[FileStat]) -> str:
+    m = task.metrics
+    if m.iterations_used == 0 and not task.history:
+        return "Métricas: sin iteraciones"
+    if m.iterations_used > 0:
+        iters = m.iterations_used
+        rounds = m.rounds_used
+        dur = m.duration_s
+        n_files = m.files_changed_count
+        added = m.lines_added
+        deleted = m.lines_deleted
+    else:
+        iters = len(task.history)
+        rounds = len({h.round for h in task.history})
+        dur = round(sum(h.duration_s or 0.0 for h in task.history), 3)
+        n_files = len(files)
+        added = sum(f.added for f in files)
+        deleted = sum(f.deleted for f in files)
+    return (
+        f"Métricas: {iters} iter · {rounds} rondas · {dur:.1f}s · "
+        f"{n_files} archivos (+{added} −{deleted})"
+    )
+
+
 def build_report(task: Task, files: list[FileStat], max_chars: int, notes: list[str] | None = None) -> str:
-    text = ""
+    metrics_line = _format_metrics(task, files)
+    if max_chars <= 0:
+        return ""
+    if max_chars < len(metrics_line):
+        return metrics_line[:max_chars]
+
+    body = ""
     for params in _LEVELS:
-        text = _render(task, files, notes or [], _Level(*params))
-        if len(text) <= max_chars:
-            return text
-    return text[: max_chars - len(TRUNC_MARKER) - 1] + "\n" + TRUNC_MARKER
+        body = _render(task, files, notes or [], _Level(*params))
+        full = f"{body}\n{metrics_line}"
+        if len(full) <= max_chars:
+            return full
+
+    suffix = f"\n{metrics_line}"
+    if max_chars < len(suffix):
+        return metrics_line
+    avail = max_chars - len(suffix)
+    if avail >= len(TRUNC_MARKER) + 1:
+        keep = avail - len(TRUNC_MARKER) - 1
+        if keep > 0:
+            return f"{body[:keep]}\n{TRUNC_MARKER}{suffix}"
+        return f"{TRUNC_MARKER}{suffix}"
+    if avail >= len(TRUNC_MARKER):
+        return f"{TRUNC_MARKER}{suffix}"
+    return metrics_line

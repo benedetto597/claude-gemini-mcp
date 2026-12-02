@@ -7,6 +7,7 @@ from typing import Callable, Literal
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ResourceError as MCPResourceError
 from mcp.server.fastmcp.exceptions import ToolError as MCPToolError
 from pydantic import BaseModel, Field
 
@@ -44,6 +45,12 @@ def build_server(orch: Orchestrator) -> FastMCP:
             return await anyio.to_thread.run_sync(fn)
         except ToolError as exc:
             raise MCPToolError(str(exc)) from None
+
+    async def call_resource(fn: Callable[[], str]) -> str:
+        try:
+            return await anyio.to_thread.run_sync(fn)
+        except ToolError as exc:
+            raise MCPResourceError(str(exc)) from None
 
     @mcp.tool()
     async def create_task(
@@ -109,8 +116,23 @@ def build_server(orch: Orchestrator) -> FastMCP:
 
     @mcp.tool()
     async def list_tasks(repo_path: str | None = None) -> str:
-        """List tasks (id, status, round, model, fallback, model_used, title)."""
+        """List tasks (id, status, round, model, fallback, model_used, metrics, title)."""
         return await call(partial(orch.list_tasks, repo_path))
+
+    @mcp.resource("cgm://config", mime_type="application/toml")
+    async def config_resource() -> str:
+        """Literal text of the active config.toml file, read from disk on each access."""
+        return await call_resource(orch.read_config)
+
+    @mcp.resource("cgm://tasks/{task_id}/log", mime_type="text/plain")
+    async def task_log_resource(task_id: str) -> str:
+        """Full untruncated logs for all rounds and iterations of a task."""
+        return await call_resource(partial(orch.read_task_log, task_id))
+
+    @mcp.resource("cgm://tasks/{task_id}/diff", mime_type="text/plain")
+    async def task_diff_resource(task_id: str) -> str:
+        """Full untruncated diff of a task (or final.diff snapshot once closed)."""
+        return await call_resource(partial(orch.read_task_diff, task_id))
 
     return mcp
 

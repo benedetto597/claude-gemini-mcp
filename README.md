@@ -49,7 +49,35 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 | `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo, cola del log de Gemini) |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
 | `finish_task` | `merge` (squash en tu rama base), `keep`, `discard` |
-| `list_tasks` | Estado y modelos de las tareas |
+| `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
+
+## Recursos MCP
+
+Además de las herramientas acotadas (`get_diff` y `get_log` mantienen sus límites de líneas y caracteres para no saturar el contexto), el servidor expone recursos de lectura completa:
+
+| URI | MIME | Contenido |
+|---|---|---|
+| `cgm://config` | `application/toml` | Texto literal del archivo `config.toml` activo, leído del disco en cada consulta (si no existe, devuelve un comentario TOML indicándolo). **Aviso de seguridad:** este recurso devuelve el archivo tal cual, así que **no guardes secretos, tokens ni credenciales en `config.toml`**. |
+| `cgm://tasks/{task_id}/log` | `text/plain` | Todos los logs `r<R>-i<I>.log` de la tarea en orden numérico, sin truncar, separados por encabezados `===== ronda R · iter I =====`. Funciona también con tareas cerradas. |
+| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes de `merge_base_into`), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
+
+## Métricas
+
+Cada iteración (`IterationRecord`) y cada tarea (`Task.metrics`) persisten métricas de ejecución en el estado SQLite:
+
+- **Por iteración (`IterationRecord`):**
+  - `started_at` / `finished_at`: marcas temporales ISO-8601 en UTC (inicio antes de lanzar `agy` y fin tras los checks o el fallo del agente).
+  - `duration_s`: duración de la iteración medida con reloj monotónico (segundos, redondeado a 3 decimales).
+  - `files_changed_count`, `lines_added`, `lines_deleted`: cambios introducidos por esa iteración respecto a su commit previo (tras revertir archivos protegidos). Los archivos binarios cuentan como 1 archivo con `+0 −0`. Las iteraciones fallidas (`agent_ok=False`) también registran su duración y los cambios del commit incompleto. En una iteración que resuelve un conflicto de merge con la rama base, su propio registro sí contabiliza los cambios traídos al integrar la rama base.
+- **Por tarea (`Task.metrics`):**
+  - `started_at`: inicio de la primera iteración registrada.
+  - `finished_at`: fin de la última iteración registrada.
+  - `duration_s`: **tiempo de trabajo efectivo**, calculado como la suma de `duration_s` de todas las iteraciones (no incluye el tiempo de espera de revisión entre rondas).
+  - `iterations_used`: número total de iteraciones registradas en `history`.
+  - `rounds_used`: número de rondas distintas presentes en `history`.
+  - `files_changed_count`, `lines_added`, `lines_deleted`: **diff neto acumulado** de la tarea desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró para excluir cambios ajenos) hasta `HEAD` (no la suma de las iteraciones individuales).
+
+El reporte compacto incluye siempre una línea final de métricas (`Métricas: <n> iter · <n> rondas · <dur>s · <n> archivos (+A −D)`, o `Métricas: sin iteraciones`) respetando `report_max_chars`, y `list_tasks` muestra una versión resumida por tarea.
 
 ## Configuración (`~/.claude-gemini-mcp/config.toml`)
 

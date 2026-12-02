@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -24,6 +25,19 @@ SETUP_TIMEOUT_S = 900
 DETAIL_MAX_CHARS = 12_000
 REVIEWABLE = {TaskStatus.CHECKS_PASSED, TaskStatus.CHECKS_FAILED, TaskStatus.AGENT_ERROR, TaskStatus.CONFLICT}
 FINAL = {TaskStatus.MERGED, TaskStatus.KEPT, TaskStatus.DISCARDED}
+_LOG_RE = re.compile(r"^r(\d+)-i(\d+)\.log$")
+
+
+def _short_metrics(task: Task) -> str:
+    m = task.metrics
+    if m.iterations_used > 0:
+        return (
+            f"{m.iterations_used}iter {m.duration_s:.1f}s "
+            f"{m.files_changed_count}arch (+{m.lines_added} −{m.lines_deleted})"
+        )
+    if task.history:
+        return f"{len(task.history)}iter"
+    return "0iter"
 
 
 class ToolError(ValueError):
@@ -123,6 +137,31 @@ class Orchestrator:
             return self.store.get(task_id)
         except KeyError:
             raise ToolError(f"tarea no encontrada: {task_id}") from None
+
+    def _validate_task_id(self, task_id: str) -> Task:
+        if not task_id or "/" in task_id or "\\" in task_id or ".." in task_id:
+            raise ToolError(f"task_id inválido: {task_id}")
+        return self._get(task_id)
+
+    def _active_config_path(self) -> Path:
+        if self.settings.config_path is not None:
+            return self.settings.config_path
+        env = os.environ.get("CGM_CONFIG")
+        return Path(env) if env else self.settings.data_dir / "config.toml"
+
+    def _save_final_diff(self, task: Task) -> None:
+        wt = Path(task.worktree_path)
+        if not wt.exists():
+            return
+        try:
+            base_ref = git_ops.net_base(wt, task.work_base or task.base_commit, task.base_branch)
+            content = git_ops.full_diff(wt, base_ref)
+            snapshot = self.settings.runs_dir / task.id / "final.diff"
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            with snapshot.open("w", encoding="utf-8", newline="") as fh:
+                fh.write(content)
+        except (git_ops.GitError, OSError):
+            pass
 
     def _alive(self, task_id: str) -> bool:
         th = self._threads.get(task_id)
@@ -387,6 +426,7 @@ class Orchestrator:
         if action == "discard":
             self._stop_task(task_id)
             task = self._get(task_id)
+            self._save_final_diff(task)
             try:
                 git_ops.remove_worktree(repo, wt, task.branch, delete_branch=True, link_dirs=task.link_dirs)
             except (git_ops.GitError, OSError) as exc:
@@ -405,6 +445,7 @@ class Orchestrator:
         if self._alive(task_id):
             raise ToolError(f"{task_id} está corriendo; espera o usa discard")
         if action == "keep":
+            self._save_final_diff(task)
             try:
                 git_ops.remove_worktree(repo, wt, task.branch, delete_branch=False, link_dirs=task.link_dirs)
             except (git_ops.GitError, OSError) as exc:
@@ -428,6 +469,7 @@ class Orchestrator:
             return (f"{task_id}: merge_blocked. Tu repo debe estar limpio y en la rama '{task.base_branch}' "
                     f"(actual: '{git_ops.current_branch(repo)}', limpio: {git_ops.is_clean(repo)}). No se tocó nada.")
 
+        self._save_final_diff(task)
         before = git_ops.head_commit(wt)
         if not git_ops.merge_base_into(wt, task.base_branch, abort_on_conflict=False):
             task.conflict_files = git_ops.conflicted_files(wt)
@@ -495,8 +537,60 @@ class Orchestrator:
         return "\n".join(
             f"{t.id}  {t.status.value:<14} ronda {t.outer_round}/{t.max_outer_rounds}  "
             f"modelo={t.model or 'predeterminado'} fallback={t.fallback_model or '-'} "
-            f"usado={t.model_used or 'predeterminado'}  {t.title[:60]}"
+            f"usado={t.model_used or 'predeterminado'}  {_short_metrics(t)}  {t.title[:60]}"
             for t in tasks[:50]
+        )
+
+    # ---------- MCP resources ----------
+    def read_config(self) -> str:
+        path = self._active_config_path()
+        if not path.is_file():
+            return f"# No existe archivo de configuración en {path}; se usan valores por defecto.\n"
+        with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            return fh.read()
+
+    def read_task_log(self, task_id: str) -> str:
+        task = self._validate_task_id(task_id)
+        run_dir = self.settings.runs_dir / task.id
+        entries: list[tuple[int, int, Path]] = []
+        if run_dir.is_dir():
+            for p in run_dir.iterdir():
+                if not p.is_file():
+                    continue
+                m = _LOG_RE.match(p.name)
+                if m:
+                    entries.append((int(m.group(1)), int(m.group(2)), p))
+        entries.sort(key=lambda item: (item[0], item[1]))
+        if not entries:
+            return "(sin logs)"
+        chunks = []
+        for rnd, it, p in entries:
+            with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+                body = fh.read()
+            chunks.append(f"===== ronda {rnd} · iter {it} =====\n{body}")
+        return "\n".join(chunks)
+
+    def read_task_diff(self, task_id: str) -> str:
+        task = self._validate_task_id(task_id)
+        wt = Path(task.worktree_path)
+        snapshot = self.settings.runs_dir / task.id / "final.diff"
+        if wt.exists() and task.status not in FINAL:
+            try:
+                base_ref = git_ops.net_base(wt, task.work_base or task.base_commit, task.base_branch)
+                return git_ops.full_diff(wt, base_ref)
+            except git_ops.GitError as exc:
+                raise ToolError(f"no se pudo obtener el diff de {task_id}: {exc}") from None
+        if snapshot.is_file():
+            with snapshot.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+                return fh.read()
+        if wt.exists():
+            try:
+                base_ref = git_ops.net_base(wt, task.work_base or task.base_commit, task.base_branch)
+                return git_ops.full_diff(wt, base_ref)
+            except git_ops.GitError as exc:
+                raise ToolError(f"no se pudo obtener el diff de {task_id}: {exc}") from None
+        raise ToolError(
+            f"no hay worktree ni instantánea final.diff para {task_id} (estado {task.status.value})"
         )
 
     # ---------- shutdown ----------

@@ -154,3 +154,29 @@ def test_merge_keep_conflicts_lists_files(git_repo, wt):
     assert g.commit_all(wt, "resolve")
     assert g.conflicted_files(wt) == []
     assert "MAIN" not in (wt / "src" / "app.py").read_text(encoding="utf-8")
+
+
+def test_net_base_with_seed_merged_base_and_errors(git_repo, wt, tmp_path):
+    # Seed commit ahead of main (work_base != base_commit)
+    (wt / "seed.py").write_text("SEED\n", encoding="utf-8")
+    work_base = g.commit_all(wt, "architect: acceptance tests")
+    assert work_base is not None
+
+    # Task commit
+    (wt / "feat.txt").write_text("f\n", encoding="utf-8")
+    g.commit_all(wt, "feat")
+
+    # Main advances without being merged into wt -> net_base stays work_base
+    (git_repo / "unrelated.txt").write_text("u\n", encoding="utf-8")
+    git(git_repo, "add", "unrelated.txt")
+    git(git_repo, "commit", "-q", "-m", "main moved")
+    main_head = g.head_commit(git_repo)
+    assert g.net_base(wt, work_base, "main") == work_base
+
+    # Integrate main into wt -> merge-base is now main_head (not ancestor of work_base)
+    assert g.merge_base_into(wt, "main") is True
+    assert g.net_base(wt, work_base, "main") == main_head
+
+    # Any git error falls back to work_base
+    assert g.net_base(wt, work_base, "nonexistent-branch-xyz") == work_base
+    assert g.net_base(tmp_path, work_base, "main") == work_base

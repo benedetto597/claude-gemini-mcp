@@ -65,6 +65,23 @@ class IterationRecord(BaseModel):
     protected_violations: list[str] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     model_used: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration_s: float | None = None
+    files_changed_count: int = 0
+    lines_added: int = 0
+    lines_deleted: int = 0
+
+
+class TaskMetrics(BaseModel):
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration_s: float = 0.0
+    iterations_used: int = 0
+    rounds_used: int = 0
+    files_changed_count: int = 0
+    lines_added: int = 0
+    lines_deleted: int = 0
 
 
 class Task(BaseModel):
@@ -92,6 +109,7 @@ class Task(BaseModel):
     status: TaskStatus = TaskStatus.CREATED
     feedback: list[Feedback] = Field(default_factory=list)
     history: list[IterationRecord] = Field(default_factory=list)
+    metrics: TaskMetrics = Field(default_factory=TaskMetrics)
     last_error: str = ""
     owner_pid: int | None = None
     created_at: str = Field(default_factory=_now)

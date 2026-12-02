@@ -122,13 +122,44 @@ def restore_paths(worktree: Path, paths: list[str], ref: str) -> None:
                 target.unlink()
 
 
-def diff_stats(worktree: Path, base_commit: str) -> list[FileStat]:
-    out = run_git(["diff", "--numstat", "--no-renames", base_commit, "HEAD"], worktree)
+def net_base(worktree: Path, work_base: str, base_branch: str) -> str:
+    """Return effective base ref for a task's net diff, excluding integrated base_branch commits."""
+    if not base_branch:
+        return work_base
+    try:
+        mb = run_git(["merge-base", "HEAD", base_branch], worktree)
+        if not mb:
+            return work_base
+        proc = _run(["merge-base", "--is-ancestor", mb, work_base], worktree, check=False)
+        if proc.returncode == 0:
+            return work_base
+        if proc.returncode == 1:
+            return mb
+        return work_base
+    except (GitError, OSError):
+        return work_base
+
+
+def diff_stats(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> list[FileStat]:
+    out = run_git(["diff", "--numstat", "--no-renames", base_commit, to_ref], worktree)
     stats = []
     for line in out.splitlines():
+        if not line:
+            continue
         added, deleted, path = line.split("\t", 2)
         stats.append(FileStat(path, int(added) if added != "-" else 0, int(deleted) if deleted != "-" else 0))
     return stats
+
+
+def full_diff(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> str:
+    proc = subprocess.run(
+        ["git", "diff", "--no-color", base_commit, to_ref],
+        cwd=str(worktree), capture_output=True, stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+        raise GitError(f"git diff --no-color {base_commit} {to_ref}: {err}")
+    return proc.stdout.decode("utf-8", errors="replace")
 
 
 def diff(worktree: Path, base_commit: str, path: str | None, max_lines: int) -> str:

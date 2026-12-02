@@ -27,6 +27,7 @@ class Settings:
     report_max_chars: int = 3000
     prompt_template: Path | None = None
     link_dirs: list[str] = field(default_factory=list)
+    config_path: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -53,7 +54,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
     if path.is_file():
         with path.open("rb") as fh:
             values = tomllib.load(fh)
-    allowed = {f.name for f in dataclasses.fields(Settings)} - {"data_dir"}
+    allowed = {f.name for f in dataclasses.fields(Settings)} - {"data_dir", "config_path"}
     unknown = sorted(set(values) - allowed)
     if unknown:
         raise ValueError(f"Claves desconocidas en {path}: {', '.join(unknown)}")
@@ -63,4 +64,4 @@ def load_settings(config_path: Path | None = None) -> Settings:
         raw_links = values["link_dirs"]
         if not isinstance(raw_links, list) or not all(isinstance(item, str) for item in raw_links):
             raise ValueError(f"link_dirs en {path} debe ser una lista de strings")
-    return Settings(data_dir=data_dir, **values)
+    return Settings(data_dir=data_dir, config_path=path, **values)
