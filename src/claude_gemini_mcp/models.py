@@ -103,6 +103,7 @@ class Task(BaseModel):
     max_inner_iterations: int = Field(default=3, ge=1)
     max_outer_rounds: int = Field(default=3, ge=1)
     outer_round: int = 0
+    iteration_offset: int = Field(default=0, ge=0)
     model: str | None = None
     fallback_model: str | None = None
     model_used: str | None = None

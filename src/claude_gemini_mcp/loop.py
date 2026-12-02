@@ -64,15 +64,70 @@ def _failures(task: Task) -> dict[str, str]:
 
 def resolve_model(task: Task, settings: Settings, iteration: int) -> str | None:
     normal = task.model or settings.model or None
-    if not task.fallback_model or iteration < 3:
+    off = task.iteration_offset
+    if not task.fallback_model or iteration < off + 3:
         return normal
+    first_two = (off + 1, off + 2)
     failed_iters = {
         h.iteration for h in task.history
-        if h.round == task.outer_round and h.iteration in (1, 2) and h.agent_ok and h.failed_acs
+        if h.round == task.outer_round and h.iteration in first_two and h.agent_ok and h.failed_acs
     }
-    if failed_iters == {1, 2}:
+    if failed_iters == set(first_two):
         return task.fallback_model
     return normal
+
+
+def _commit_and_revert_protected(
+    wt: Path, task: Task, before: str, message: str, rnd: int, iteration: int
+) -> tuple[list[str], str]:
+    mh = git_ops.merge_head(wt)
+    git_ops.commit_all(wt, message, task.local_only_paths)
+    if not task.protected_paths:
+        return [], git_ops.head_commit(wt)
+    changed_before = [
+        p for p in git_ops.changed_files(wt, before)
+        if matches_protected(p, task.protected_paths)
+    ]
+    if not mh:
+        if changed_before:
+            git_ops.restore_paths(wt, changed_before, before)
+            git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{iteration})", task.local_only_paths)
+        return changed_before, git_ops.head_commit(wt)
+
+    mb = git_ops.merge_base(wt, before, mh)
+    ours_changed = set(git_ops.changed_files(wt, mb, before)) if mb else set()
+    theirs_changed_list = [
+        p for p in (git_ops.changed_files(wt, mb, mh) if mb else [])
+        if matches_protected(p, task.protected_paths)
+    ]
+    theirs_changed = set(theirs_changed_list)
+    diff_from_mh = set(git_ops.changed_files(wt, mh, "HEAD"))
+
+    candidates = list(dict.fromkeys([*changed_before, *theirs_changed_list]))
+    violations: list[str] = []
+    restore_before: list[str] = []
+    restore_mh: list[str] = []
+    for p in candidates:
+        if p in ours_changed and p in theirs_changed:
+            continue
+        if p in theirs_changed:
+            if p not in diff_from_mh:
+                continue
+            violations.append(p)
+            restore_mh.append(p)
+        elif mb is None and p not in diff_from_mh:
+            continue
+        else:
+            violations.append(p)
+            restore_before.append(p)
+
+    if violations:
+        if restore_mh:
+            git_ops.restore_paths(wt, restore_mh, mh)
+        if restore_before:
+            git_ops.restore_paths(wt, restore_before, before)
+        git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{iteration})", task.local_only_paths)
+    return violations, git_ops.head_commit(wt)
 
 
 def run_inner_loop(
@@ -89,8 +144,9 @@ def run_inner_loop(
     task.last_error = ""
     store.save(task)
     done_in_round = sum(1 for h in task.history if h.round == rnd)
+    limit = task.iteration_offset + task.max_inner_iterations
 
-    for i in range(done_in_round + 1, task.max_inner_iterations + 1):
+    for i in range(done_in_round + 1, limit + 1):
         if should_stop():
             task.status = TaskStatus.INTERRUPTED
             store.save(task)
@@ -109,11 +165,14 @@ def run_inner_loop(
         if should_stop() or not res.ok:
             iter_finished_at = _now()
             iter_duration_s = round(time.monotonic() - t0, 3)
-            git_ops.commit_all(wt, f"gemini: r{rnd} i{i} (incompleto)", task.local_only_paths)
-            f_count, l_add, l_del = _safe_diff_counts(wt, before)
+            violations, after = _commit_and_revert_protected(
+                wt, task, before, f"gemini: r{rnd} i{i} (incompleto)", rnd, i,
+            )
+            f_count, l_add, l_del = _safe_diff_counts(wt, before, after)
             task.history.append(IterationRecord(
                 round=rnd, iteration=i, commit=None, agent_ok=False,
                 summary=res.summary or ("interrumpida" if should_stop() else ""),
+                protected_violations=violations,
                 open_questions=res.open_questions,
                 model_used=model,
                 started_at=iter_started_at,
@@ -132,13 +191,9 @@ def run_inner_loop(
             store.save(task)
             return task
 
-        git_ops.commit_all(wt, f"gemini: r{rnd} i{i}", task.local_only_paths)
-        violations = [p for p in git_ops.changed_files(wt, before)
-                      if matches_protected(p, task.protected_paths)]
-        if violations:
-            git_ops.restore_paths(wt, violations, before)
-            git_ops.commit_all(wt, f"revert protected paths (r{rnd} i{i})", task.local_only_paths)
-        after = git_ops.head_commit(wt)
+        violations, after = _commit_and_revert_protected(
+            wt, task, before, f"gemini: r{rnd} i{i}", rnd, i,
+        )
 
         run_checks(task.acceptance_criteria, wt, settings.ac_shell, settings.bash_path, on_start)
         if should_stop():

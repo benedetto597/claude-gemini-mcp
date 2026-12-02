@@ -24,7 +24,12 @@ from .worker import AgentRunner, run_agent
 SETUP_TIMEOUT_S = 900
 DETAIL_MAX_CHARS = 12_000
 REVIEWABLE = {TaskStatus.CHECKS_PASSED, TaskStatus.CHECKS_FAILED, TaskStatus.AGENT_ERROR, TaskStatus.CONFLICT}
+RETRYABLE = {TaskStatus.AGENT_ERROR, TaskStatus.CHECKS_FAILED, TaskStatus.INTERRUPTED, TaskStatus.RUNNING}
 FINAL = {TaskStatus.MERGED, TaskStatus.KEPT, TaskStatus.DISCARDED}
+RETRY_NOTE = (
+    "Reanudación: la rama ya contiene trabajo parcial de intentos anteriores; "
+    "revísalo y continúa desde ahí sin empezar de cero."
+)
 _LOG_RE = re.compile(r"^r(\d+)-i(\d+)\.log$")
 
 
@@ -300,9 +305,10 @@ class Orchestrator:
         return "\n".join(lines)
 
     # ---------- run / wait ----------
-    def _start(self, task: Task) -> None:
-        task.owner_pid = os.getpid()
-        self.store.save(task)
+    def _start(self, task: Task, save: bool = True) -> None:
+        if save:
+            task.owner_pid = os.getpid()
+            self.store.save(task)
         stop = threading.Event()
 
         def _target() -> None:
@@ -339,6 +345,63 @@ class Orchestrator:
             task.status = TaskStatus.RUNNING
             self.store.save(task)
             self._start(task)
+        return self.wait_task(task_id, wait_seconds)
+
+    def retry_task(
+        self,
+        task_id: str,
+        extra_instructions: str | None = None,
+        reset_budget: bool = False,
+        wait_seconds: float = 540,
+    ) -> str:
+        with self._lock:
+            task = self._get(task_id)
+            if self._alive(task_id):
+                raise ToolError(f"{task_id} ya está corriendo; usa wait_task")
+            self._ensure_local(task)
+            if task.status not in RETRYABLE:
+                hint = " (usa run_task)" if task.status == TaskStatus.CREATED else ""
+                raise ToolError(f"retry_task no aplica en estado {task.status.value}{hint}")
+            wt = Path(task.worktree_path)
+            if not wt.is_dir():
+                raise ToolError(f"el worktree de {task_id} no existe: {wt}")
+            try:
+                branch = git_ops.current_branch(wt)
+            except (git_ops.GitError, OSError) as exc:
+                raise ToolError(f"no se pudo comprobar la rama del worktree de {task_id}: {exc}") from None
+            if branch != task.branch:
+                raise ToolError(
+                    f"el worktree de {task_id} está en la rama '{branch}', se esperaba '{task.branch}'"
+                )
+            effective_round = max(task.outer_round, 1)
+            done_in_round = sum(1 for h in task.history if h.round == effective_round)
+            limit = task.iteration_offset + task.max_inner_iterations
+            if done_in_round >= limit and not reset_budget:
+                raise ToolError(
+                    f"{task_id} no tiene iteraciones restantes en la ronda {effective_round} "
+                    f"({done_in_round}/{limit}); usa retry_task con reset_budget=True o submit_review(revise)"
+                )
+
+            expected_status = task.status
+            expected_pid = task.owner_pid
+            expected_updated_at = task.updated_at
+
+            task.outer_round = effective_round
+            if reset_budget:
+                task.iteration_offset = done_in_round
+            if not any(f.ac_id is None and f.comment == RETRY_NOTE for f in task.feedback):
+                task.feedback.append(Feedback(ac_id=None, comment=RETRY_NOTE))
+            hint_text = (extra_instructions or "").strip()
+            if hint_text:
+                task.feedback.append(Feedback(ac_id=None, comment=hint_text))
+            for ac in task.acceptance_criteria:
+                if ac.type == "review":
+                    ac.status = "pending"
+            task.status = TaskStatus.RUNNING
+            task.owner_pid = os.getpid()
+            if not self.store.claim(task, expected_status, expected_pid, expected_updated_at):
+                raise ToolError(f"{task_id} ya fue reclamada por otra sesión o cambió de estado")
+            self._start(task, save=False)
         return self.wait_task(task_id, wait_seconds)
 
     def wait_task(self, task_id: str, wait_seconds: float = 540) -> str:
@@ -408,6 +471,7 @@ class Orchestrator:
                 task.conflict_files = []
             task.feedback = fb
             task.outer_round += 1
+            task.iteration_offset = 0
             for ac in task.acceptance_criteria:
                 if ac.type == "review":
                     ac.status = "pending"

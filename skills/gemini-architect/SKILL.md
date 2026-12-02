@@ -30,6 +30,20 @@ Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y aprue
 1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?, max_inner_iterations?, max_outer_rounds?, model?, fallback_model?, link_dirs?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
 2. `run_task(task_id)` → reporte compacto. Si dice `running`, llama `wait_task(task_id)`.
 
+### Reanudar tareas (`retry_task` vs `create_task`)
+
+Usa `retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` en lugar de `create_task` cuando quieras continuar la misma tarea sin perder el worktree ni los commits existentes en `gemini/T-000N`:
+- **Cuándo SÍ usar `retry_task`**: timeout de `agy` (`agent_error`), caída transitoria de red o de cuota, sesión cerrada o tarea `interrupted` (o `running` cuyo proceso dueño ya murió), o `checks_failed` con trabajo parcial útil que conviene continuar.
+- **Cuándo NO usar `retry_task`**:
+  - Spec equivocada o enfoque incorrecto → descarta/cierra y usa `create_task`.
+  - Hay que dar feedback de revisión sobre el resultado de la ronda → usa `submit_review(verdict="revise")`.
+  - `setup_error` → corrige el `setup_command` y usa `create_task`.
+  - `agy` sin instalar o sin sesión iniciada → soluciónalo antes (no reintentes a ciegas).
+- **Parámetros y seguridad**:
+  - `extra_instructions`: añade indicaciones extra al feedback existente (sin borrarlo), junto con una nota automática de reanudación (una sola vez) para que Gemini revise y continúe el trabajo parcial sin empezar de cero.
+  - `reset_budget=True`: si se agotaron las iteraciones internas de la ronda actual, concede un nuevo presupuesto completo de `max_inner_iterations` en la misma ronda (sin consumir rondas externas ni sobrescribir números/logs de iteración).
+  - **Bloqueo por PID**: `retry_task` comprueba que la tarea no siga corriendo en esta ni en otra sesión activa de Claude Code (PID vivo) y la reclama de forma atómica en SQLite antes de relanzar.
+
 ### Elección de modelo (`model` / `fallback_model`)
 
 - **Por defecto, no pases nada**: si no hay razón para cambiarlo, omite `model` y `fallback_model` (se usará `config.toml` o el predeterminado de `agy`).
@@ -45,7 +59,7 @@ El reporte trae: archivos tocados (+/−), estado por AC (con cola del error si 
 
 - `checks_passed`: abre `get_diff(task_id, path)` **solo** de los archivos clave para juzgar los ACs `review`. No pidas el diff completo de archivos triviales.
 - `checks_failed`: decide si el feedback de los checks basta (revise sin comentario largo) o si hace falta orientar a Gemini (comentario concreto por AC).
-- `agent_error`: mira `get_log(task_id, round, iteration, tail_lines=40)`. Si es `agy no encontrado`/sin sesión, avisa al usuario (debe instalar `agy` e iniciar sesión). No reintentes a ciegas.
+- `agent_error`: mira `get_log(task_id, round, iteration, tail_lines=40)`. Si es `agy no encontrado`/sin sesión, avisa al usuario (debe instalar `agy` e iniciar sesión antes de reintentar). Si fue timeout o error transitorio y el trabajo parcial sirve, reanuda con `retry_task(task_id, extra_instructions?, reset_budget?)` en lugar de crear una tarea nueva.
 
 `submit_review(task_id, verdict, ac_results?, feedback?)`:
 - `approve`: solo si todos los ACs están en pass (marca los `review` con `ac_results={"AC-3": "pass"}`).

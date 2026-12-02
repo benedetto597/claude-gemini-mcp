@@ -18,7 +18,8 @@ from .store import TaskStore
 INSTRUCTIONS = (
     "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: "
     "write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task "
-    "(or wait_task while running) → read the compact report → get_diff only for files you need → "
+    "(wait_task while running; retry_task to resume after timeout/error/interruption without losing the worktree) → "
+    "read the compact report → get_diff only for files you need → "
     "submit_review (approve|revise|reject) → finish_task (ask the user before 'merge')."
 )
 
@@ -80,6 +81,19 @@ def build_server(orch: Orchestrator) -> FastMCP:
         """Start the automatic inner loop (Gemini works → command checks → retry) and wait up to wait_seconds.
         Returns the compact report, or 'running' (then call wait_task)."""
         return await call(partial(orch.run_task, task_id, wait_seconds))
+
+    @mcp.tool()
+    async def retry_task(
+        task_id: str,
+        extra_instructions: str | None = None,
+        reset_budget: bool = False,
+        wait_seconds: float = 540,
+    ) -> str:
+        """Resume an interrupted, failed, or timed-out task in its existing worktree and branch
+        without losing previous commits or partial work. extra_instructions appends additional guidance
+        to feedback; reset_budget=True grants a fresh inner-iteration budget within the current round.
+        Refuses to run if the task is still active in this or another session."""
+        return await call(partial(orch.retry_task, task_id, extra_instructions, reset_budget, wait_seconds))
 
     @mcp.tool()
     async def wait_task(task_id: str, wait_seconds: float = 540) -> str:

@@ -75,8 +75,18 @@ def create_worktree(repo: Path, worktree: Path, branch: str, base_commit: str) -
     run_git(["worktree", "add", "-b", branch, str(worktree), base_commit], repo)
 
 
+def merge_head(worktree: Path) -> str | None:
+    proc = _run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree, check=False)
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def merge_base(worktree: Path, ref_a: str, ref_b: str) -> str | None:
+    proc = _run(["merge-base", ref_a, ref_b], worktree, check=False)
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
 def _merging(worktree: Path) -> bool:
-    return _run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree, check=False).returncode == 0
+    return merge_head(worktree) is not None
 
 
 def _is_ignored(worktree: Path, rel_path: str) -> bool:

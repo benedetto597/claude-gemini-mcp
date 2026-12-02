@@ -1,7 +1,9 @@
 """Fake Antigravity CLI used by tests.
 
 argv: fake_agy.py <prompt_file> [extra_args...]
-env FAKE_AGY_SCENARIO: path to JSON {"calls": [{writes, deletes, stdout, exit_code, sleep_s}, ...]}
+env FAKE_AGY_SCENARIO: path to JSON
+  {"calls": [{writes, deletes, stdout, exit_code, sleep_s, sleep_after_s}, ...]}
+sleep_s waits before the writes; sleep_after_s waits after them (timeout with partial work).
 The N-th invocation uses calls[N-1] (last entry repeats). Each prompt is copied to
 <scenario>.prompt<N>.md and sys.argv[1:] is saved as JSON to <scenario>.argv<N>.json.
 """
@@ -31,6 +33,7 @@ def main() -> int:
         p.write_text(content, encoding="utf-8")
     for rel in call.get("deletes", []):
         (Path.cwd() / rel).unlink(missing_ok=True)
+    time.sleep(call.get("sleep_after_s", 0))
     sys.stdout.write(call.get("stdout", 'done\n```json\n{"summary": "ok", "ac_self_report": {}, "open_questions": []}\n```\n'))
     return call.get("exit_code", 0)
 

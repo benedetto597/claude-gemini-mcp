@@ -61,6 +61,34 @@ class TaskStore:
                 (task.id, task.repo_path, task.status.value, task.model_dump_json(), task.updated_at),
             )
 
+    def claim(
+        self,
+        task: Task,
+        expected_status: TaskStatus,
+        expected_pid: int | None,
+        expected_updated_at: str,
+    ) -> bool:
+        """Atomically claim a non-final task if status, owner_pid, and updated_at still match."""
+        expected_status_val = expected_status.value if isinstance(expected_status, TaskStatus) else expected_status
+        task.touch()
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "UPDATE tasks SET repo_path=?, status=?, data=?, updated_at=? "
+                "WHERE id=? AND status=? AND json_extract(data, '$.owner_pid') IS ? "
+                f"AND updated_at=? AND status NOT IN {_FINAL}",
+                (
+                    task.repo_path,
+                    task.status.value,
+                    task.model_dump_json(),
+                    task.updated_at,
+                    task.id,
+                    expected_status_val,
+                    expected_pid,
+                    expected_updated_at,
+                ),
+            )
+            return cur.rowcount == 1
+
     def get(self, task_id: str) -> Task:
         with self._conn() as c:
             row = c.execute("SELECT data FROM tasks WHERE id=?", (task_id,)).fetchone()

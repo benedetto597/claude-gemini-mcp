@@ -46,10 +46,25 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 |---|---|
 | `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model`, `link_dirs` (enlaza dirs pesados sin copiar) |
 | `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`) |
+| `retry_task` | Reanuda una tarea interrumpida o fallida en su worktree y rama `gemini/T-000N` sin perder commits previos (`extra_instructions`, `reset_budget`) |
 | `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo, cola del log de Gemini) |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
 | `finish_task` | `merge` (squash en tu rama base), `keep`, `discard` |
 | `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
+
+## Reanudar tareas (`retry_task`)
+
+`retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` continúa una tarea existente reutilizando su worktree y rama `gemini/T-000N` (conservando commits, `outer_round`, historial y logs previos sin sobrescribir números de iteración).
+
+- **Cuándo usar `retry_task` en lugar de `create_task`:** cuando una ejecución se corta por timeout de `agy`, caída transitoria de red o cuota, cierre de sesión (`interrupted` o `running` con proceso dueño muerto), o tras `checks_failed` cuando hay trabajo parcial útil que conviene aprovechar.
+- **Cuándo NO usar `retry_task`:**
+  - Spec equivocada o cambio de enfoque → crea una nueva tarea con `create_task`.
+  - Quieres dar feedback de revisión sobre el resultado de la ronda → usa `submit_review(verdict="revise")`.
+  - Falló el entorno (`setup_error`) → corrige el comando y usa `create_task`.
+  - `agy` no está instalado o no tiene sesión iniciada → arregla el problema primero antes de reintentar.
+- **`extra_instructions`:** texto opcional que se añade (sin borrar el feedback anterior) al prompt en `.cgm/prompt.md`; además se agrega una sola vez una nota fija indicando a Gemini que revise y continúe el trabajo parcial existente sin empezar de cero.
+- **`reset_budget`:** por defecto `False`. Si la ronda actual agotó sus iteraciones internas, `reset_budget=True` otorga un presupuesto completo de `max_inner_iterations` adicionales en esa misma ronda (sin consumir `max_outer_rounds` y reiniciando la ventana de escalado de `fallback_model` respecto al nuevo punto de partida).
+- **Bloqueo por PID y reclamación atómica:** antes de relanzar, `retry_task` verifica que la tarea no siga activa en la sesión actual ni en otra sesión de Claude Code cuyo PID dueño esté vivo, y realiza un `UPDATE` condicional atómico en SQLite para evitar que dos sesiones relancen la misma tarea a la vez.
 
 ## Recursos MCP
 
