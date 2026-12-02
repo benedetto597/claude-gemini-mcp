@@ -25,3 +25,10 @@
 
 # Plantilla propia para el prompt del obrero (string.Template)
 # prompt_template = "C:/ruta/a/worker.md"
+
+# Directorios no trackeados del repo base a enlazar (junction en Windows / symlink en Unix) en cada worktree.
+# Se puede sobrescribir por tarea con `link_dirs` en `create_task` (`[]` lo desactiva).
+# CUIDADO: lo que el agente o `setup_command` escriban en un enlace modifica el directorio real del repo base
+# (no usar para cachés mutables ni combinar con `npm install`/`pip install` en `setup_command`).
+# Además, una `.venv` con instalación editable (`pip install -e`) importará el código del repo base, no el del worktree.
+# link_dirs = []

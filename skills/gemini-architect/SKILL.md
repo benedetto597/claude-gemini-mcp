@@ -23,10 +23,11 @@ Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y aprue
 - Tests de aceptación: si los escribes tú, pásalos en `seed_files` (`{ruta: contenido}`); quedan **protegidos** y Gemini no puede alterarlos. Si dejas que Gemini escriba los tests, revisa esos archivos en el diff antes de aprobar.
 - `protected_paths`: archivos, directorios (`tests` protege todo `tests/…`) o globs (`tests/*.py`). Gemini no puede modificarlos; si lo intenta, se revierte y aparece en Avisos.
 - Entorno: `setup_command` (p. ej. `python -m venv .venv && .venv/Scripts/pip install -e .[dev]`) y `copy_untracked` (p. ej. `[".env"]`; nunca se commitean). Los comandos de los ACs corren en la raíz del worktree.
+- `link_dirs`: enlaza directorios pesados no trackeados del repo base (p. ej. `["node_modules"]`) sin copiarlos (`None` usa `config.toml`; `[]` lo desactiva). Ojo: escribir en un enlace modifica el repo base (no usar para cachés mutables ni combinar con `npm install`/`pip install` en `setup_command`), y una `.venv` editable (`pip install -e`) importará el código del repo base y no el del worktree.
 
 ## 2. Ejecuta
 
-1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?, max_inner_iterations?, max_outer_rounds?, model?, fallback_model?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
+1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?, max_inner_iterations?, max_outer_rounds?, model?, fallback_model?, link_dirs?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
 2. `run_task(task_id)` → reporte compacto. Si dice `running`, llama `wait_task(task_id)`.
 
 ### Elección de modelo (`model` / `fallback_model`)

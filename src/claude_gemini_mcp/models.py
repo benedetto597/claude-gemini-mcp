@@ -80,6 +80,7 @@ class Task(BaseModel):
     context_files: list[str] = Field(default_factory=list)
     protected_paths: list[str] = Field(default_factory=list)
     local_only_paths: list[str] = Field(default_factory=list)
+    link_dirs: list[str] = Field(default_factory=list)
     work_base: str = ""
     conflict_files: list[str] = Field(default_factory=list)
     max_inner_iterations: int = Field(default=3, ge=1)

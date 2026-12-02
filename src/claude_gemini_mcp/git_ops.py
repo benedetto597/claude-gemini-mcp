@@ -1,12 +1,20 @@
 """Thin wrappers around the git CLI."""
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import links
+
 TRUNC_MARKER = "…[truncado, ver get_log/get_diff]"
 _FALLBACK_IDENTITY = ["-c", "user.name=claude-gemini-mcp", "-c", "user.email=noreply@localhost"]
+_EXCLUDE_LOCK = threading.Lock()
+_BLOCK_START_PREFIX = b"# >>> claude-gemini-mcp "
+_ADDED_NL_MARKER = b"# cgm:added-leading-nl\n"
 
 
 class GitError(RuntimeError):
@@ -71,8 +79,20 @@ def _merging(worktree: Path) -> bool:
     return _run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree, check=False).returncode == 0
 
 
+def _is_ignored(worktree: Path, rel_path: str) -> bool:
+    return _run(["check-ignore", "-q", "--", rel_path], worktree, check=False).returncode == 0
+
+
 def commit_all(worktree: Path, message: str, exclude: list[str] | None = None) -> str | None:
-    specs = [f":(exclude){e.rstrip('/')}" for e in [".cgm", *(exclude or [])]]
+    specs: list[str] = []
+    seen: set[str] = set()
+    for raw in [".cgm", *(exclude or [])]:
+        rel = raw.rstrip("/")
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        if not _is_ignored(worktree, rel):
+            specs.append(f":(exclude,literal){rel}")
     run_git(["add", "-A", "--", ".", *specs], worktree)
     nothing_staged = _run(["diff", "--cached", "--quiet"], worktree, check=False).returncode == 0
     if nothing_staged and not _merging(worktree):
@@ -149,9 +169,144 @@ def squash_merge(repo: Path, branch: str, message: str) -> str:
     return head_commit(repo)
 
 
-def remove_worktree(repo: Path, worktree: Path, branch: str, delete_branch: bool) -> None:
-    if Path(worktree).exists():
-        _run(["worktree", "remove", "--force", str(worktree)], repo, check=False)
+def has_tracked_files(repo: Path, rel_path: str) -> bool:
+    """Return True if git tracks any file at or under rel_path (literal match, not glob)."""
+    magic = ":(literal,icase)" if os.name == "nt" else ":(literal)"
+    proc = _run(["ls-files", "--", f"{magic}{rel_path}"], repo)
+    return proc.stdout != ""
+
+
+def git_common_dir(repo: Path) -> Path:
+    """Resolve the shared .git common directory for a repo or worktree."""
+    raw = run_git(["rev-parse", "--git-common-dir"], repo)
+    p = Path(raw)
+    return p if p.is_absolute() else (Path(repo) / p).resolve()
+
+
+def _escape_gitignore(rel: str) -> str:
+    """Return an anchored gitignore pattern without trailing slash, escaping special chars."""
+    clean = rel.strip("/")
+    out = ["\\" + ch if ch in "\\*?[]" else ch for ch in clean]
+    s = "".join(out)
+    n_trail = len(s) - len(s.rstrip(" "))
+    if n_trail:
+        s = s[:-n_trail] + "\\ " * n_trail
+    return "/" + s
+
+
+def _find_line(data: bytes, needle: bytes, start: int = 0) -> int:
+    pos = start
+    while True:
+        idx = data.find(needle, pos)
+        if idx == -1:
+            return -1
+        if idx == 0 or data[idx - 1 : idx] == b"\n":
+            return idx
+        pos = idx + 1
+
+
+def _strip_exclude_block(data: bytes, task_id: str) -> tuple[bytes, bool]:
+    start_line = f"# >>> claude-gemini-mcp {task_id}\n".encode("utf-8")
+    end_line = f"# <<< claude-gemini-mcp {task_id}\n".encode("utf-8")
+    end_line_eof = f"# <<< claude-gemini-mcp {task_id}".encode("utf-8")
+
+    start_idx = _find_line(data, start_line)
+    if start_idx == -1:
+        return data, False
+    body_start = start_idx + len(start_line)
+    end_idx = _find_line(data, end_line, body_start)
+    if end_idx != -1:
+        after_idx = end_idx + len(end_line)
+    else:
+        end_idx = _find_line(data, end_line_eof, body_start)
+        if end_idx == -1 or end_idx + len(end_line_eof) != len(data):
+            return data, False
+        after_idx = len(data)
+
+    before = data[:start_idx]
+    body = data[body_start:end_idx]
+    after = data[after_idx:]
+
+    if body.startswith(_ADDED_NL_MARKER) and before.endswith(b"\n"):
+        if after == b"":
+            before = before[:-1]
+        elif after.startswith(_BLOCK_START_PREFIX) and b"\n" in after:
+            nl = after.index(b"\n") + 1
+            if not after[nl:].startswith(_ADDED_NL_MARKER):
+                after = after[:nl] + _ADDED_NL_MARKER + after[nl:]
+    return before + after, True
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".cgm-exclude-", delete=False) as fh:
+            tmp_path = fh.name
+            fh.write(data)
+            fh.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def add_exclude_block(repo: Path, task_id: str, rel_paths: list[str]) -> None:
+    """Append a task-scoped exclude block to <git-common-dir>/info/exclude."""
+    if not rel_paths:
+        return
+    exclude_path = git_common_dir(repo) / "info" / "exclude"
+    with _EXCLUDE_LOCK:
+        orig = exclude_path.read_bytes() if exclude_path.exists() else b""
+        base, _ = _strip_exclude_block(orig, task_id)
+        added_nl = bool(base) and not base.endswith(b"\n")
+        prefix = b"\n" if added_nl else b""
+        body_lines = [_ADDED_NL_MARKER] if added_nl else []
+        body_lines += [(_escape_gitignore(p) + "\n").encode("utf-8") for p in rel_paths]
+        block = (
+            prefix
+            + f"# >>> claude-gemini-mcp {task_id}\n".encode("utf-8")
+            + b"".join(body_lines)
+            + f"# <<< claude-gemini-mcp {task_id}\n".encode("utf-8")
+        )
+        _atomic_write_bytes(exclude_path, base + block)
+
+
+def remove_exclude_block(repo: Path, task_id: str) -> None:
+    """Remove only this task's exclude block from <git-common-dir>/info/exclude."""
+    exclude_path = git_common_dir(repo) / "info" / "exclude"
+    with _EXCLUDE_LOCK:
+        if not exclude_path.exists():
+            return
+        orig = exclude_path.read_bytes()
+        updated, changed = _strip_exclude_block(orig, task_id)
+        if changed:
+            _atomic_write_bytes(exclude_path, updated)
+
+
+def remove_worktree(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    delete_branch: bool,
+    link_dirs: list[str] | None = None,
+) -> None:
+    wt = Path(worktree)
+    if wt.exists() and link_dirs:
+        for rel in link_dirs:
+            target = wt / rel
+            try:
+                links.remove_dir_link(target)
+            except OSError as exc:
+                raise GitError(f"no se pudo quitar el enlace '{rel}' en {wt}: {exc}") from exc
+            if links.is_dir_link(target):
+                raise GitError(f"el enlace '{rel}' sigue activo en {wt}; se aborta la eliminación del worktree")
+    if wt.exists():
+        _run(["worktree", "remove", "--force", str(wt)], repo, check=False)
     _run(["worktree", "prune"], repo, check=False)
     if delete_branch:
         _run(["branch", "-D", branch], repo, check=False)

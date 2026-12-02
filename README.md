@@ -44,7 +44,7 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 
 | Tool | Uso |
 |---|---|
-| `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model` |
+| `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model`, `link_dirs` (enlaza dirs pesados sin copiar) |
 | `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`) |
 | `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo, cola del log de Gemini) |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
@@ -53,7 +53,7 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 
 ## Configuración (`~/.claude-gemini-mcp/config.toml`)
 
-Ver [config.example.toml](config.example.toml). Claves: `agy_path`, `agy_args` (placeholders `{prompt_file}`, `{model}`), `model` (por defecto si la tarea no indica otro), `agy_timeout_s`, `ac_shell`, `bash_path`, `report_max_chars`, `prompt_template`. Variables de entorno: `CGM_DATA_DIR`, `CGM_CONFIG`.
+Ver [config.example.toml](config.example.toml). Claves: `agy_path`, `agy_args` (placeholders `{prompt_file}`, `{model}`), `model` (por defecto si la tarea no indica otro), `agy_timeout_s`, `ac_shell`, `bash_path`, `report_max_chars`, `prompt_template`, `link_dirs`. Variables de entorno: `CGM_DATA_DIR`, `CGM_CONFIG`.
 
 El prompt completo para Gemini se escribe en `<worktree>/.cgm/prompt.md` y `agy` recibe una instrucción corta que apunta a ese archivo (evita el límite de longitud de línea de comandos de Windows). Plantilla editable: [src/claude_gemini_mcp/prompts/worker.md](src/claude_gemini_mcp/prompts/worker.md).
 
@@ -83,6 +83,8 @@ En cada iteración se resuelve el modelo con esta prioridad:
 ## Seguridad
 
 `agy` ejecuta comandos en tu máquina con tus permisos. El worktree aísla el **código**, no el **sistema**. Usa el modo de permisos de `agy` más restrictivo que te funcione (p. ej. `--mode auto` con sandbox, vía `agy_args`). Las transcripciones quedan locales en `~/.claude-gemini-mcp/runs/`.
+
+**`link_dirs`:** los directorios enlazados (junction en Windows, symlink en Linux/macOS) apuntan directamente al directorio real del repo base; al cerrar la tarea solo se elimina el enlace, nunca el original. Sin embargo, cualquier escritura que haga el agente o `setup_command` dentro de un enlace **modifica el directorio real del repo base**: no uses `link_dirs` para cachés mutables ni lo combines con `npm install` o `pip install` en `setup_command`. Además, si enlazas una `.venv` con instalación editable (`pip install -e .`), Python importará el código del repo base y no el del worktree.
 
 ## Desarrollo
 

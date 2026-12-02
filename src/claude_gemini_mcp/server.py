@@ -52,16 +52,21 @@ def build_server(orch: Orchestrator) -> FastMCP:
         seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
         setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
         model: str | None = None, fallback_model: str | None = None,
+        link_dirs: list[str] | None = None,
     ) -> str:
         """Create a Gemini task in an isolated git worktree/branch (gemini/<id>) from the repo's HEAD.
         seed_files {path: content} are your acceptance tests: committed first and protected from Gemini.
         copy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps).
         model overrides config.toml's default for this task; fallback_model is used from iteration 3 onward
-        in a round if iterations 1 and 2 both failed command ACs (requires max_inner_iterations >= 3)."""
+        in a round if iterations 1 and 2 both failed command ACs (requires max_inner_iterations >= 3).
+        link_dirs links untracked base-repo directories (e.g. ['node_modules']) into the worktree via
+        junction/symlink without copying: None uses config.toml's link_dirs; a list (including []) overrides it.
+        Writes inside a linked dir modify the base repo (avoid mutable caches, npm/pip install in setup_command,
+        or editable .venv installs that point back to the base repo)."""
         return await call(partial(
             orch.create_task, repo_path, title, spec, [a.model_dump() for a in acceptance_criteria],
             context_files, protected_paths, seed_files, copy_untracked, setup_command,
-            max_inner_iterations, max_outer_rounds, model, fallback_model))
+            max_inner_iterations, max_outer_rounds, model, fallback_model, link_dirs))
 
     @mcp.tool()
     async def run_task(task_id: str, wait_seconds: float = 540) -> str:
