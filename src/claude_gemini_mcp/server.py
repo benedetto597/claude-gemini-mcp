@@ -19,7 +19,7 @@ INSTRUCTIONS = (
     "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: "
     "write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task "
     "(wait_task while running; retry_task to resume after timeout/error/interruption without losing the worktree) → "
-    "read the compact report → get_diff only for files you need → "
+    "read the compact report → get_diff / list_artifacts only for files or multimedia you need → "
     "submit_review (approve|revise|reject) → finish_task (ask the user before 'merge')."
 )
 
@@ -129,6 +129,12 @@ def build_server(orch: Orchestrator) -> FastMCP:
         return await call(partial(orch.finish_task, task_id, action))
 
     @mcp.tool()
+    async def list_artifacts(task_id: str) -> str:
+        """Full list of multimedia artifacts (image/video/audio) added or modified by Gemini,
+        with relative path, size, dimensions (when known), and absolute path in the worktree."""
+        return await call(partial(orch.list_artifacts, task_id))
+
+    @mcp.tool()
     async def list_tasks(repo_path: str | None = None) -> str:
         """List tasks (id, status, round, model, fallback, model_used, metrics, title)."""
         return await call(partial(orch.list_tasks, repo_path))
@@ -147,6 +153,11 @@ def build_server(orch: Orchestrator) -> FastMCP:
     async def task_diff_resource(task_id: str) -> str:
         """Full untruncated diff of a task (or final.diff snapshot once closed)."""
         return await call_resource(partial(orch.read_task_diff, task_id))
+
+    @mcp.resource("cgm://tasks/{task_id}/artifacts", mime_type="text/plain")
+    async def task_artifacts_resource(task_id: str) -> str:
+        """Full untruncated list of multimedia artifacts for a task while its worktree exists."""
+        return await call_resource(partial(orch.list_artifacts, task_id))
 
     return mcp
 

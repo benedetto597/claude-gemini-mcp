@@ -185,6 +185,7 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                     tmpl_uris = {t.uriTemplate for t in templates.resourceTemplates}
                     assert "cgm://tasks/{task_id}/log" in tmpl_uris
                     assert "cgm://tasks/{task_id}/diff" in tmpl_uris
+                    assert "cgm://tasks/{task_id}/artifacts" in tmpl_uris
 
                     # 1. cgm://config matches file, and reflects live edits on disk
                     cfg_read_1 = _res_text(await s.read_resource(AnyUrl("cgm://config")))
@@ -227,9 +228,11 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                     for bad_uri in (
                         "cgm://tasks/T-9999/log",
                         "cgm://tasks/T-9999/diff",
+                        "cgm://tasks/T-9999/artifacts",
                         "cgm://tasks/../log",
                         "cgm://tasks/..%2Fsecret.txt/diff",
                         "cgm://tasks/../../secret.txt/log",
+                        "cgm://tasks/..%2Fsecret.txt/artifacts",
                     ):
                         with pytest.raises(McpError) as exc_info:
                             await s.read_resource(AnyUrl(bad_uri))

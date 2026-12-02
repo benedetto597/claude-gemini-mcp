@@ -3,16 +3,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .artifacts import Artifact, format_artifact
 from .git_ops import TRUNC_MARKER, FileStat
 from .models import Task
 
 _LEVELS = [
-    # tail_lines, max_files, summary_len, text_len
-    (15, 15, 800, 120),
-    (5, 15, 800, 120),
-    (0, 5, 800, 80),
-    (0, 5, 200, 40),
-    (0, 0, 120, 0),
+    # tail_lines, max_files, summary_len, text_len, max_artifacts
+    (15, 15, 800, 120, 10),
+    (5, 15, 800, 120, 5),
+    (0, 5, 800, 80, 3),
+    (0, 5, 200, 40, 1),
+    (0, 0, 120, 0, 0),
 ]
 
 
@@ -22,6 +23,7 @@ class _Level:
     max_files: int
     summary_len: int
     text_len: int
+    max_artifacts: int
 
 
 def truncate_tail(text: str, limit: int) -> str:
@@ -37,7 +39,13 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _render(task: Task, files: list[FileStat], notes: list[str], lv: _Level) -> str:
+def _render(
+    task: Task,
+    files: list[FileStat],
+    notes: list[str],
+    lv: _Level,
+    artifacts: list[Artifact] | None = None,
+) -> str:
     last = task.history[-1] if task.history else None
     iteration = last.iteration if last and last.round == task.outer_round else 0
     out = [
@@ -52,6 +60,15 @@ def _render(task: Task, files: list[FileStat], notes: list[str], lv: _Level) -> 
         out.append(f"Archivos: {shown}{extra}")
     else:
         out.append(f"Archivos: {len(files)} modificados")
+    if artifacts:
+        if lv.max_artifacts > 0:
+            out.append("Artefactos multimedia:")
+            for art in artifacts[: lv.max_artifacts]:
+                out.append(f"  {format_artifact(art)}")
+            if len(artifacts) > lv.max_artifacts:
+                out.append(f"  +{len(artifacts) - lv.max_artifacts} más (usa list_artifacts)")
+        else:
+            out.append(f"Artefactos multimedia: {len(artifacts)} (usa list_artifacts)")
     out.append("ACs:")
     for ac in task.acceptance_criteria:
         text = _short(ac.command or ac.description, lv.text_len)
@@ -98,7 +115,13 @@ def _format_metrics(task: Task, files: list[FileStat]) -> str:
     )
 
 
-def build_report(task: Task, files: list[FileStat], max_chars: int, notes: list[str] | None = None) -> str:
+def build_report(
+    task: Task,
+    files: list[FileStat],
+    max_chars: int,
+    notes: list[str] | None = None,
+    artifacts: list[Artifact] | None = None,
+) -> str:
     metrics_line = _format_metrics(task, files)
     if max_chars <= 0:
         return ""
@@ -107,7 +130,7 @@ def build_report(task: Task, files: list[FileStat], max_chars: int, notes: list[
 
     body = ""
     for params in _LEVELS:
-        body = _render(task, files, notes or [], _Level(*params))
+        body = _render(task, files, notes or [], _Level(*params), artifacts)
         full = f"{body}\n{metrics_line}"
         if len(full) <= max_chars:
             return full

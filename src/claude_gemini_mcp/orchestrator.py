@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from . import git_ops, links
+from .artifacts import Artifact, collect_artifacts, format_artifact
 from .checks import run_checks, run_command, tail
 from .config import Settings
 from .loop import run_inner_loop
@@ -186,8 +187,15 @@ class Orchestrator:
 
     def _report(self, task: Task, notes: list[str] | None = None) -> str:
         wt = Path(task.worktree_path)
-        files = git_ops.diff_stats(wt, task.work_base or task.base_commit) if wt.exists() else []
-        return build_report(task, files, self.settings.report_max_chars, notes)
+        base_ref = task.work_base or task.base_commit
+        files = git_ops.diff_stats(wt, base_ref) if wt.exists() else []
+        artifacts: list[Artifact] = []
+        if wt.exists():
+            try:
+                artifacts = collect_artifacts(wt, base_ref)
+            except Exception:
+                artifacts = []
+        return build_report(task, files, self.settings.report_max_chars, notes, artifacts)
 
     # ---------- create ----------
     def create_task(
@@ -573,6 +581,19 @@ class Orchestrator:
         return f"{task_id}: merged en '{task.base_branch}' como {sha[:10]} (squash). Worktree y rama eliminados."
 
     # ---------- inspection ----------
+    def list_artifacts(self, task_id: str) -> str:
+        task = self._validate_task_id(task_id)
+        wt = Path(task.worktree_path)
+        if not wt.exists():
+            raise ToolError(f"el worktree de {task_id} ya no existe (estado {task.status.value})")
+        try:
+            items = collect_artifacts(wt, task.work_base or task.base_commit)
+        except (git_ops.GitError, OSError) as exc:
+            raise ToolError(f"no se pudieron listar los artefactos de {task_id}: {exc}") from None
+        if not items:
+            return "(sin artefactos multimedia)"
+        return "\n".join(format_artifact(a) for a in items)
+
     def get_diff(self, task_id: str, path: str | None = None, max_lines: int = 200) -> str:
         task = self._get(task_id)
         wt = Path(task.worktree_path)

@@ -9,8 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import links
+from .artifacts import BINARY_MEDIA_EXTENSIONS, format_size, is_binary_media_path
 
 TRUNC_MARKER = "…[truncado, ver get_log/get_diff]"
+_BINARY_MEDIA_EXCLUDE_SPECS: tuple[str, ...] = tuple(
+    f":(exclude,icase,glob)**/*{ext}" for ext in sorted(BINARY_MEDIA_EXTENSIONS)
+)
+_DIFF_ACTIONS: dict[str, str] = {"A": "añadido", "D": "eliminado"}
 _FALLBACK_IDENTITY = ["-c", "user.name=claude-gemini-mcp", "-c", "user.email=noreply@localhost"]
 _EXCLUDE_LOCK = threading.Lock()
 _BLOCK_START_PREFIX = b"# >>> claude-gemini-mcp "
@@ -161,22 +166,146 @@ def diff_stats(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> list[F
     return stats
 
 
-def full_diff(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> str:
+def _normalize_diff_path(path: str | None) -> str | None:
+    if not path:
+        return None
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.rstrip("/")
+    if not norm or norm == ".":
+        return None
+    return norm
+
+
+def _is_zero_oid(oid: str) -> bool:
+    return not oid or set(oid) == {"0"}
+
+
+def _diff_raw_entries(
+    worktree: Path, base_commit: str, to_ref: str, pathspec: str | None,
+) -> tuple[list[tuple[str, str, str, str]], bool]:
+    cmd = ["git", "diff", "--raw", "--full-index", "-z", "--no-renames", base_commit, to_ref]
+    if pathspec:
+        cmd += ["--", pathspec]
+    proc = subprocess.run(cmd, cwd=str(worktree), capture_output=True, stdin=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+        raise GitError(f"git diff --raw {base_commit} {to_ref}: {err}")
+    parts = proc.stdout.split(b"\x00")
+    media_entries: list[tuple[str, str, str, str]] = []
+    has_other = False
+    i = 0
+    while i + 1 < len(parts):
+        raw_meta = parts[i]
+        if not raw_meta:
+            i += 1
+            continue
+        meta = raw_meta.decode("utf-8", errors="replace").lstrip(":").split()
+        rel = parts[i + 1].decode("utf-8", errors="replace").replace("\\", "/")
+        i += 2
+        if len(meta) < 5:
+            continue
+        src_oid, dst_oid, status = meta[2], meta[3], meta[4][:1]
+        if is_binary_media_path(rel):
+            media_entries.append((rel, status, src_oid, dst_oid))
+        else:
+            has_other = True
+    return media_entries, has_other
+
+
+def _blob_sizes(worktree: Path, oids: list[str]) -> dict[str, int]:
+    unique = list(dict.fromkeys(oid for oid in oids if not _is_zero_oid(oid)))
+    if not unique:
+        return {}
     proc = subprocess.run(
-        ["git", "diff", "--no-color", base_commit, to_ref],
+        ["git", "cat-file", "--batch-check=%(objectsize)"],
+        cwd=str(worktree),
+        input=("\n".join(unique) + "\n").encode("ascii"),
+        capture_output=True,
+    )
+    sizes: dict[str, int] = {}
+    if proc.returncode == 0:
+        lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+        if len(lines) == len(unique):
+            for oid, line in zip(unique, lines):
+                s = line.strip()
+                sizes[oid] = int(s) if s.isdigit() else 0
+            return sizes
+    for oid in unique:
+        p = _run(["cat-file", "-s", oid], worktree, check=False)
+        s = p.stdout.strip()
+        sizes[oid] = int(s) if p.returncode == 0 and s.isdigit() else 0
+    return sizes
+
+
+def _format_binary_media_summaries(
+    worktree: Path, media_entries: list[tuple[str, str, str, str]],
+) -> list[str]:
+    oids = [oid for _, _, src, dst in media_entries for oid in (src, dst)]
+    sizes = _blob_sizes(worktree, oids)
+    lines: list[str] = []
+    for rel, status, src_oid, dst_oid in sorted(media_entries, key=lambda item: item[0]):
+        action = _DIFF_ACTIONS.get(status, "modificado")
+        old_size = 0 if _is_zero_oid(src_oid) else sizes.get(src_oid, 0)
+        new_size = 0 if _is_zero_oid(dst_oid) else sizes.get(dst_oid, 0)
+        lines.append(
+            f"[binario multimedia] {rel} ({action}, {format_size(old_size)} → {format_size(new_size)})"
+        )
+    return lines
+
+
+def full_diff(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> str:
+    media_entries, has_other = _diff_raw_entries(worktree, base_commit, to_ref, None)
+    if not media_entries:
+        proc = subprocess.run(
+            ["git", "diff", "--no-color", base_commit, to_ref],
+            cwd=str(worktree), capture_output=True, stdin=subprocess.DEVNULL,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+            raise GitError(f"git diff --no-color {base_commit} {to_ref}: {err}")
+        return proc.stdout.decode("utf-8", errors="replace")
+
+    summaries = _format_binary_media_summaries(worktree, media_entries)
+    summary_block = "\n".join(summaries) + "\n"
+    if not has_other:
+        return summary_block
+    proc = subprocess.run(
+        ["git", "diff", "--no-color", base_commit, to_ref, "--", *_BINARY_MEDIA_EXCLUDE_SPECS],
         cwd=str(worktree), capture_output=True, stdin=subprocess.DEVNULL,
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
         raise GitError(f"git diff --no-color {base_commit} {to_ref}: {err}")
-    return proc.stdout.decode("utf-8", errors="replace")
+    text_diff = proc.stdout.decode("utf-8", errors="replace")
+    if not text_diff:
+        return summary_block
+    if not text_diff.endswith("\n"):
+        text_diff += "\n"
+    return text_diff + summary_block
 
 
 def diff(worktree: Path, base_commit: str, path: str | None, max_lines: int) -> str:
-    args = ["diff", "--no-color", base_commit, "HEAD"]
-    if path:
-        args += ["--", path]
-    lines = _run(args, worktree).stdout.splitlines()
+    norm_path = _normalize_diff_path(path)
+    pathspec = f":(literal){norm_path}" if norm_path else None
+    media_entries, has_other = _diff_raw_entries(worktree, base_commit, "HEAD", pathspec)
+    if norm_path and not media_entries and not has_other:
+        pathspec = norm_path
+        media_entries, has_other = _diff_raw_entries(worktree, base_commit, "HEAD", pathspec)
+    lines: list[str] = []
+    if has_other:
+        args = ["diff", "--no-color", base_commit, "HEAD"]
+        pathspecs: list[str] = []
+        if pathspec:
+            pathspecs.append(pathspec)
+        if media_entries:
+            pathspecs.extend(_BINARY_MEDIA_EXCLUDE_SPECS)
+        if pathspecs:
+            args += ["--", *pathspecs]
+        lines.extend(_run(args, worktree).stdout.splitlines())
+    if media_entries:
+        lines.extend(_format_binary_media_summaries(worktree, media_entries))
     if len(lines) > max_lines:
         return "\n".join(lines[:max_lines] + [f"{TRUNC_MARKER} ({len(lines) - max_lines} líneas más)"])
     return "\n".join(lines)

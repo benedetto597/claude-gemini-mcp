@@ -2,11 +2,13 @@
 
 argv: fake_agy.py <prompt_file> [extra_args...]
 env FAKE_AGY_SCENARIO: path to JSON
-  {"calls": [{writes, deletes, stdout, exit_code, sleep_s, sleep_after_s}, ...]}
+  {"calls": [{writes, writes_b64, deletes, stdout, exit_code, sleep_s, sleep_after_s}, ...]}
+writes maps {rel_path: utf8_text}; writes_b64 maps {rel_path: base64_str} written as raw bytes.
 sleep_s waits before the writes; sleep_after_s waits after them (timeout with partial work).
 The N-th invocation uses calls[N-1] (last entry repeats). Each prompt is copied to
 <scenario>.prompt<N>.md and sys.argv[1:] is saved as JSON to <scenario>.argv<N>.json.
 """
+import base64
 import json
 import os
 import sys
@@ -31,6 +33,10 @@ def main() -> int:
         p = Path.cwd() / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+    for rel, b64 in call.get("writes_b64", {}).items():
+        p = Path.cwd() / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(base64.b64decode(b64))
     for rel in call.get("deletes", []):
         (Path.cwd() / rel).unlink(missing_ok=True)
     time.sleep(call.get("sleep_after_s", 0))

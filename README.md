@@ -47,7 +47,8 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 | `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model`, `link_dirs` (enlaza dirs pesados sin copiar) |
 | `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`) |
 | `retry_task` | Reanuda una tarea interrumpida o fallida en su worktree y rama `gemini/T-000N` sin perder commits previos (`extra_instructions`, `reset_budget`) |
-| `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo, cola del log de Gemini) |
+| `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo o directorio —los binarios multimedia se resumen en 1 línea—, cola del log de Gemini) |
+| `list_artifacts` | Lista completa de artefactos multimedia (imagen, video, audio) con tamaño, dimensiones y ruta absoluta en el worktree |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
 | `finish_task` | `merge` (squash en tu rama base), `keep`, `discard` |
 | `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
@@ -74,7 +75,16 @@ Además de las herramientas acotadas (`get_diff` y `get_log` mantienen sus lími
 |---|---|---|
 | `cgm://config` | `application/toml` | Texto literal del archivo `config.toml` activo, leído del disco en cada consulta (si no existe, devuelve un comentario TOML indicándolo). **Aviso de seguridad:** este recurso devuelve el archivo tal cual, así que **no guardes secretos, tokens ni credenciales en `config.toml`**. |
 | `cgm://tasks/{task_id}/log` | `text/plain` | Todos los logs `r<R>-i<I>.log` de la tarea en orden numérico, sin truncar, separados por encabezados `===== ronda R · iter I =====`. Funciona también con tareas cerradas. |
-| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes de `merge_base_into`), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
+| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Los binarios multimedia (salvo `.svg`) se resumen como `[binario multimedia] <ruta> (añadido\|modificado\|eliminado, <antes> → <después>)` sin volcar su contenido. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes de `merge_base_into`), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
+| `cgm://tasks/{task_id}/artifacts` | `text/plain` | Lista completa sin truncar de artefactos multimedia añadidos o modificados en la tarea (mismo formato que `list_artifacts`: ruta relativa, tamaño, dimensiones `WxH` si se conocen y ruta absoluta en el worktree). Disponible mientras exista el worktree; los archivos ignorados por git no se commitean ni se listan. |
+
+## Flujo multimedia (ejemplo breve)
+
+Para tareas que generen o transformen imágenes, video o audio (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.mp4`, `.webm`, `.mp3`, `.wav`, `.ogg`):
+
+1. **Crea la tarea** con `setup_command` (p. ej. `.venv` con `pillow`) y ACs `command` que validen formato/resolución/duración (`Pillow` o `ffprobe`), más un AC `review` para la inspección visual.
+2. **Revisa el reporte compacto**: incluye la sección `Artefactos multimedia:` con tamaño, dimensiones y ruta absoluta (o llama `list_artifacts(task_id)` si se acotó). `get_diff` nunca vuelca binarios multimedia salvo `.svg`.
+3. **Inspecciona antes de cerrar**: Claude abre las imágenes directamente con `Read` usando su ruta absoluta (para video/audio revisa hojas de contacto o espectrogramas en PNG). Después aprueba con `submit_review(approve)` y cierra con `finish_task(merge)`.
 
 ## Métricas
 

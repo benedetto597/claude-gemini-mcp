@@ -55,9 +55,9 @@ Usa `retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` en 
 
 ## 3. Revisa (barato)
 
-El reporte trae: archivos tocados (+/−), estado por AC (con cola del error si falló), resumen y preguntas de Gemini, avisos (archivos protegidos revertidos, errores).
+El reporte trae: archivos tocados (+/−), artefactos multimedia (ruta relativa, tamaño, dimensiones y ruta absoluta en el worktree), estado por AC (con cola del error si falló), resumen y preguntas de Gemini, avisos (archivos protegidos revertidos, errores).
 
-- `checks_passed`: abre `get_diff(task_id, path)` **solo** de los archivos clave para juzgar los ACs `review`. No pidas el diff completo de archivos triviales.
+- `checks_passed`: abre `get_diff(task_id, path)` **solo** de los archivos clave para juzgar los ACs `review`. Si el reporte acotó artefactos (`+N más`), llama `list_artifacts(task_id)` para obtener la lista completa con rutas absolutas. No pidas el diff completo de archivos triviales.
 - `checks_failed`: decide si el feedback de los checks basta (revise sin comentario largo) o si hace falta orientar a Gemini (comentario concreto por AC).
 - `agent_error`: mira `get_log(task_id, round, iteration, tail_lines=40)`. Si es `agy no encontrado`/sin sesión, avisa al usuario (debe instalar `agy` e iniciar sesión antes de reintentar). Si fue timeout o error transitorio y el trabajo parcial sirve, reanuda con `retry_task(task_id, extra_instructions?, reset_budget?)` en lugar de crear una tarea nueva.
 
@@ -73,6 +73,39 @@ El reporte trae: archivos tocados (+/−), estado por AC (con cola del error si 
 - `merge_blocked`: dile al usuario qué limpiar o qué rama activar.
 - `conflict`: `submit_review(revise)` para que Gemini resuelva el conflicto; luego approve + merge.
 - `keep`: deja la rama `gemini/T-000N` para revisión manual. `discard`: borra todo.
+
+## Tareas multimedia
+
+Elige la herramienta según si el trabajo es creativo o determinista:
+
+| Necesidad | Enfoque |
+|---|---|
+| Crear o reinterpretar imágenes desde una descripción | Capacidades nativas de `agy` (si la versión/cuenta las soporta) |
+| Recortar, redimensionar, convertir, mezclar, concatenar, normalizar (imagen, video, audio) | `ffmpeg` / Python (`Pillow`, `pydub`): determinista y reproducible |
+| Imagen generada con formato/tamaño exacto | Híbrido: generar con `agy` y posprocesar con script (`Pillow`/`ffmpeg`) |
+
+- **No asumas capacidades nativas**: dependen de la versión y cuenta de `agy`. Compruébalo antes con una tarea corta de prueba. Para **video y audio**, el camino fiable es siempre `ffmpeg` / Python. No uses servicios de pago ni API keys externas.
+- **Entorno y dependencias**:
+  - Instala paquetes Python en una `.venv` ignorada por git mediante `setup_command` (p. ej. `python -m venv .venv && .venv/Scripts/pip install pillow pydub "audioop-lts; python_version>='3.13'"`). `pydub` requiere `ffmpeg` en `PATH` y, en Python 3.13+, `audioop-lts`.
+  - Comprueba que `ffmpeg` y `ffprobe` estén disponibles antes de delegar (`command -v ffmpeg && command -v ffprobe`).
+  - No commitees archivos intermedios (borra temporales o ignóralos). Recuerda que **los archivos ignorados por git no aparecen en el reporte ni en `list_artifacts`, ni se integran al hacer `merge`**, y ten cuidado con versionar binarios muy grandes en git.
+- **ACs `command` (sintaxis Git Bash, exit != 0 si falla)**:
+  - Imagen (existencia, formato y resolución con Pillow):
+    ```bash
+    .venv/Scripts/python -c "from PIL import Image; im = Image.open('assets/hero.png'); assert im.format == 'PNG' and im.size == (1200, 630), (im.format, im.size)"
+    ```
+  - Video (existencia, códec, resolución y duración mínima con `ffprobe`):
+    ```bash
+    ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height:format=duration -of default=nw=1 assets/demo.mp4 | awk -F'=' '{sub(/\r$/,""); v[$1]=$2} END{exit !(v["codec_name"]=="h264" && v["width"]==1280 && v["height"]==720 && v["duration"]+0>=3.0)}'
+    ```
+  - Audio (existencia, stream de audio, códec y duración mínima con `ffprobe`):
+    ```bash
+    ffprobe -v error -select_streams a:0 -show_entries stream=codec_type,codec_name:format=duration -of default=nw=1 assets/intro.mp3 | awk -F'=' '{sub(/\r$/,""); v[$1]=$2} END{exit !(v["codec_type"]=="audio" && v["codec_name"]=="mp3" && v["duration"]+0>=2.0)}'
+    ```
+- **ACs `review` (inspección por Claude)**:
+  - Abre con `Read` la **ruta absoluta** del artefacto que viene en el reporte (o en `list_artifacts(task_id)`) para inspeccionar imágenes **antes** de `submit_review(approve)`.
+  - `Read` **no reproduce video ni audio**: pide en la spec (o genera en la revisión) fotogramas o una hoja de contacto en PNG para video, y un espectrograma/forma de onda en PNG más salida de `ffprobe` para audio, y revisa esos PNG con `Read`. Escuchar el audio o ver el video reproducido queda para el usuario.
+  - **Verifica siempre antes de `finish_task`**: al cerrar la tarea el worktree desaparece y `list_artifacts` deja de estar disponible.
 
 ## Reglas
 
