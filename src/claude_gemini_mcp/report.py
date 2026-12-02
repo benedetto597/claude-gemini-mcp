@@ -42,7 +42,9 @@ def _render(task: Task, files: list[FileStat], notes: list[str], lv: _Level) -> 
     iteration = last.iteration if last and last.round == task.outer_round else 0
     out = [
         f"task {task.id} · ronda {task.outer_round}/{task.max_outer_rounds} · "
-        f"iter {iteration}/{task.max_inner_iterations} · status: {task.status.value}"
+        f"iter {iteration}/{task.max_inner_iterations} · status: {task.status.value}",
+        f"Modelo: {task.model or 'predeterminado'} · fallback: {task.fallback_model or '-'} · "
+        f"usado: {task.model_used or 'predeterminado'}",
     ]
     if lv.max_files and files:
         shown = ", ".join(f"{f.path} (+{f.added} −{f.deleted})" for f in files[: lv.max_files])

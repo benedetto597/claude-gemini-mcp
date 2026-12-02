@@ -26,8 +26,17 @@ Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y aprue
 
 ## 2. Ejecuta
 
-1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
+1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?, max_inner_iterations?, max_outer_rounds?, model?, fallback_model?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
 2. `run_task(task_id)` → reporte compacto. Si dice `running`, llama `wait_task(task_id)`.
+
+### Elección de modelo (`model` / `fallback_model`)
+
+- **Por defecto, no pases nada**: si no hay razón para cambiarlo, omite `model` y `fallback_model` (se usará `config.toml` o el predeterminado de `agy`).
+- **Modelo rápido** (`model="<modelo-rapido>"`): cambios mecánicos, bien especificados y fáciles de verificar.
+- **Modelo potente** (`model="<modelo-potente>"`): lógica compleja, muchos archivos, concurrencia, refactors delicados o tareas donde los ACs `review` tienen mucho peso.
+- **Rápido + fallback potente** (`model="<modelo-rapido>"`, `fallback_model="<modelo-potente>"`): cuando hay buenos ACs `command` y la dificultad es incierta. `fallback_model` entra en la iteración 3+ si las iteraciones 1 y 2 de la misma ronda fallan ACs `command` (requiere `max_inner_iterations >= 3`; cada nueva ronda tras `revise` vuelve al modelo normal).
+- **Cuándo NO salta el fallback**: nunca por ACs `review` ni por `agent_error` (ni iteraciones interrumpidas).
+- **No inventes IDs de modelo**: consulta los IDs válidos con `agy models` antes de pasar `model` o `fallback_model`.
 
 ## 3. Revisa (barato)
 

@@ -10,6 +10,7 @@
 # agy_args = ["-p", "Lee y ejecuta las instrucciones de .cgm/prompt.md. Trabaja solo en este directorio."]
 
 # Modelo de agy (ver `agy models`). Si se define y ningún arg usa {model}, se antepone --model <model>.
+# Se puede sobrescribir por tarea con `model` / `fallback_model` en `create_task`.
 # model = "gemini-3-pro"
 
 # Tiempo máximo por invocación de agy (segundos)

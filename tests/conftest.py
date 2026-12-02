@@ -38,6 +38,11 @@ def git_repo(tmp_path) -> Path:
 FAKE_AGY = Path(__file__).parent / "fake_agy.py"
 
 
+def fake_argv(tmp_path: Path, n: int) -> list[str]:
+    import json
+    return json.loads((tmp_path / f"scenario.argv{n}.json").read_text(encoding="utf-8"))
+
+
 @pytest.fixture
 def fake_agy(tmp_path, monkeypatch):
     """Returns (settings, set_calls). set_calls(list_of_call_dicts) writes the scenario."""

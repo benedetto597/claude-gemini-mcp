@@ -81,6 +81,7 @@ class Orchestrator:
         context_files: list[str] | None = None, protected_paths: list[str] | None = None,
         seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
         setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
+        model: str | None = None, fallback_model: str | None = None,
     ) -> str:
         repo = Path(repo_path).expanduser().resolve()
         if not git_ops.is_git_repo(repo):
@@ -107,6 +108,7 @@ class Orchestrator:
                     protected_paths=list(protected_paths or []) + list(seeds),
                     local_only_paths=copies,
                     max_inner_iterations=max_inner_iterations, max_outer_rounds=max_outer_rounds,
+                    model=model, fallback_model=fallback_model,
                 )
             except ValidationError as exc:
                 raise ToolError(f"tarea inválida: {exc.errors()[0].get('msg')}") from None
@@ -119,6 +121,11 @@ class Orchestrator:
         lines = [f"{tid} creada · rama {task.branch} · worktree {wt}"]
         if not git_ops.is_clean(repo):
             lines.append("Aviso: hay cambios sin commit en tu repo; no se incluyen en la tarea.")
+        if task.fallback_model and task.max_inner_iterations < 3:
+            lines.append(
+                f"Aviso: fallback_model ('{task.fallback_model}') nunca se usará porque "
+                f"max_inner_iterations={task.max_inner_iterations} < 3."
+            )
         if seeds:
             for rel, content in seeds.items():
                 target = wt / rel
@@ -352,7 +359,9 @@ class Orchestrator:
         if not tasks:
             return "(sin tareas)"
         return "\n".join(
-            f"{t.id}  {t.status.value:<14} ronda {t.outer_round}/{t.max_outer_rounds}  {t.title[:60]}"
+            f"{t.id}  {t.status.value:<14} ronda {t.outer_round}/{t.max_outer_rounds}  "
+            f"modelo={t.model or 'predeterminado'} fallback={t.fallback_model or '-'} "
+            f"usado={t.model_used or 'predeterminado'}  {t.title[:60]}"
             for t in tasks[:50]
         )
 

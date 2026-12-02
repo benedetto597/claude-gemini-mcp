@@ -64,6 +64,7 @@ class IterationRecord(BaseModel):
     failed_acs: list[str] = Field(default_factory=list)
     protected_violations: list[str] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
+    model_used: str | None = None
 
 
 class Task(BaseModel):
@@ -84,6 +85,9 @@ class Task(BaseModel):
     max_inner_iterations: int = Field(default=3, ge=1)
     max_outer_rounds: int = Field(default=3, ge=1)
     outer_round: int = 0
+    model: str | None = None
+    fallback_model: str | None = None
+    model_used: str | None = None
     status: TaskStatus = TaskStatus.CREATED
     feedback: list[Feedback] = Field(default_factory=list)
     history: list[IterationRecord] = Field(default_factory=list)
@@ -91,6 +95,18 @@ class Task(BaseModel):
     owner_pid: int | None = None
     created_at: str = Field(default_factory=_now)
     updated_at: str = Field(default_factory=_now)
+
+    @field_validator("model", "fallback_model")
+    @classmethod
+    def _validate_model_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if v.startswith("-"):
+            raise ValueError("el nombre de modelo no puede empezar por '-'")
+        return v
 
     @field_validator("acceptance_criteria")
     @classmethod

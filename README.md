@@ -44,20 +44,31 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 
 | Tool | Uso |
 |---|---|
-| `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command` |
+| `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model` |
 | `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`) |
 | `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo, cola del log de Gemini) |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
 | `finish_task` | `merge` (squash en tu rama base), `keep`, `discard` |
-| `list_tasks` | Estado de las tareas |
+| `list_tasks` | Estado y modelos de las tareas |
 
 ## Configuración (`~/.claude-gemini-mcp/config.toml`)
 
-Ver [config.example.toml](config.example.toml). Claves: `agy_path`, `agy_args` (placeholders `{prompt_file}`, `{model}`), `model`, `agy_timeout_s`, `ac_shell`, `bash_path`, `report_max_chars`, `prompt_template`. Variables de entorno: `CGM_DATA_DIR`, `CGM_CONFIG`.
+Ver [config.example.toml](config.example.toml). Claves: `agy_path`, `agy_args` (placeholders `{prompt_file}`, `{model}`), `model` (por defecto si la tarea no indica otro), `agy_timeout_s`, `ac_shell`, `bash_path`, `report_max_chars`, `prompt_template`. Variables de entorno: `CGM_DATA_DIR`, `CGM_CONFIG`.
 
 El prompt completo para Gemini se escribe en `<worktree>/.cgm/prompt.md` y `agy` recibe una instrucción corta que apunta a ese archivo (evita el límite de longitud de línea de comandos de Windows). Plantilla editable: [src/claude_gemini_mcp/prompts/worker.md](src/claude_gemini_mcp/prompts/worker.md).
 
 **Timeouts de Claude Code:** `run_task` espera hasta 540 s por defecto. Si tu Claude Code corta antes las llamadas MCP, baja `wait_seconds` o sube `MCP_TOOL_TIMEOUT`.
+
+### Elección de modelo
+
+En cada iteración se resuelve el modelo con esta prioridad:
+
+1. `fallback_model` de la tarea (si se activa en la ronda actual)
+2. `model` de la tarea
+3. `model` en `config.toml`
+4. Modelo predeterminado de `agy`
+
+`fallback_model` se activa a partir de la iteración 3 de una ronda (`i >= 3`, y se mantiene en la 4+) si las iteraciones 1 y 2 de esa misma ronda terminaron bien en el agente (`agent_ok=True`) pero fallaron criterios `command`. Las iteraciones interrumpidas o con `agent_error` no cuentan como fallo de AC, y cada ronda nueva tras `revise` vuelve al modelo normal. Para que `fallback_model` pueda entrar hace falta `max_inner_iterations >= 3` (si es menor, `create_task` devuelve un aviso). Consulta los IDs disponibles con `agy models`.
 
 ## Garantías
 

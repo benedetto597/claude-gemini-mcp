@@ -51,14 +51,17 @@ def build_server(orch: Orchestrator) -> FastMCP:
         context_files: list[str] | None = None, protected_paths: list[str] | None = None,
         seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
         setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
+        model: str | None = None, fallback_model: str | None = None,
     ) -> str:
         """Create a Gemini task in an isolated git worktree/branch (gemini/<id>) from the repo's HEAD.
         seed_files {path: content} are your acceptance tests: committed first and protected from Gemini.
-        copy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps)."""
+        copy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps).
+        model overrides config.toml's default for this task; fallback_model is used from iteration 3 onward
+        in a round if iterations 1 and 2 both failed command ACs (requires max_inner_iterations >= 3)."""
         return await call(partial(
             orch.create_task, repo_path, title, spec, [a.model_dump() for a in acceptance_criteria],
             context_files, protected_paths, seed_files, copy_untracked, setup_command,
-            max_inner_iterations, max_outer_rounds))
+            max_inner_iterations, max_outer_rounds, model, fallback_model))
 
     @mcp.tool()
     async def run_task(task_id: str, wait_seconds: float = 540) -> str:
@@ -101,7 +104,7 @@ def build_server(orch: Orchestrator) -> FastMCP:
 
     @mcp.tool()
     async def list_tasks(repo_path: str | None = None) -> str:
-        """List tasks (id, status, round, title)."""
+        """List tasks (id, status, round, model, fallback, model_used, title)."""
         return await call(partial(orch.list_tasks, repo_path))
 
     return mcp

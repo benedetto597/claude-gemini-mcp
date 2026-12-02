@@ -1,6 +1,7 @@
 """Inner loop: Gemini works, deterministic checks judge, repeat within budget."""
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
@@ -30,6 +31,19 @@ def _failures(task: Task) -> dict[str, str]:
             if ac.type == "command" and ac.status == "fail"}
 
 
+def resolve_model(task: Task, settings: Settings, iteration: int) -> str | None:
+    normal = task.model or settings.model or None
+    if not task.fallback_model or iteration < 3:
+        return normal
+    failed_iters = {
+        h.iteration for h in task.history
+        if h.round == task.outer_round and h.iteration in (1, 2) and h.agent_ok and h.failed_acs
+    }
+    if failed_iters == {1, 2}:
+        return task.fallback_model
+    return normal
+
+
 def run_inner_loop(
     task: Task,
     settings: Settings,
@@ -53,7 +67,11 @@ def run_inner_loop(
         before = git_ops.head_commit(wt)
         prompt = render_prompt(task, _failures(task), settings.prompt_template)
         log = settings.runs_dir / task.id / f"r{rnd}-i{i}.log"
-        res = agent_runner(task, prompt, settings, log, on_start)
+        model = resolve_model(task, settings, i)
+        task.model_used = model
+        store.save(task)
+        iter_settings = dataclasses.replace(settings, model=model)
+        res = agent_runner(task, prompt, iter_settings, log, on_start)
 
         if should_stop() or not res.ok:
             git_ops.commit_all(wt, f"gemini: r{rnd} i{i} (incompleto)", task.local_only_paths)
@@ -61,6 +79,7 @@ def run_inner_loop(
                 round=rnd, iteration=i, commit=None, agent_ok=False,
                 summary=res.summary or ("interrumpida" if should_stop() else ""),
                 open_questions=res.open_questions,
+                model_used=model,
             ))
             if should_stop():
                 task.status = TaskStatus.INTERRUPTED
@@ -88,6 +107,7 @@ def run_inner_loop(
             round=rnd, iteration=i, commit=after if after != before else None, agent_ok=True,
             summary=res.summary, failed_acs=failed, protected_violations=violations,
             open_questions=res.open_questions,
+            model_used=model,
         ))
         if not failed:
             task.status = TaskStatus.CHECKS_PASSED
