@@ -193,7 +193,7 @@ def _setup_conflict_with_base_protected_change(
     git(git_repo, "add", "-A")
     git(git_repo, "commit", "-q", "-m", "base update")
 
-    out = o.finish_task(tid, "merge")
+    out = o.finish_task(tid, "merge", auto_resolve_conflicts=False)
     assert "conflict" in out
     assert o.store.get(tid).status == TaskStatus.CONFLICT
     return tid
@@ -356,7 +356,7 @@ def test_merge_conflict_both_branches_changed_protected_file_not_reverted(fake_a
         git(git_repo, "add", "-A")
         git(git_repo, "commit", "-q", "-m", "base changes shared and app")
 
-        assert "conflict" in o.finish_task(tid, "merge")
+        assert "conflict" in o.finish_task(tid, "merge", auto_resolve_conflicts=False)
         o.submit_review(tid, "revise", wait_seconds=60)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)

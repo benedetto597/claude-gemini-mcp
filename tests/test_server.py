@@ -8,7 +8,7 @@ from claude_gemini_mcp.store import TaskStore
 EXPECTED = {
     "create_task", "run_task", "retry_task", "wait_task",
     "get_diff", "get_log", "submit_review", "finish_task",
-    "list_artifacts", "list_tasks",
+    "list_artifacts", "list_tasks", "wait_any", "wait_all",
 }
 
 
@@ -30,7 +30,7 @@ def _with_client(settings, fn):
         orch.shutdown()
 
 
-def test_server_lists_ten_tools(settings):
+def test_server_lists_tools(settings):
     async def fn(client):
         return {t.name for t in (await client.list_tools()).tools}
     assert _with_client(settings, fn) == EXPECTED

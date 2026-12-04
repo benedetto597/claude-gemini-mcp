@@ -19,7 +19,8 @@ INSTRUCTIONS = (
     "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: "
     "write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task "
     "(wait_task while running; retry_task to resume after timeout/error/interruption without losing the worktree) → "
-    "read the compact report → get_diff / list_artifacts only for files or multimedia you need → "
+    "for independent tasks in parallel: run_task(id, wait_seconds=0) for each, then wait_any (review each as it "
+    "finishes) or wait_all → read the compact report → get_diff / list_artifacts only for files or multimedia you need → "
     "submit_review (approve|revise|reject) → finish_task (ask the user before 'merge')."
 )
 
@@ -79,7 +80,8 @@ def build_server(orch: Orchestrator) -> FastMCP:
     @mcp.tool()
     async def run_task(task_id: str, wait_seconds: float = 540) -> str:
         """Start the automatic inner loop (Gemini works → command checks → retry) and wait up to wait_seconds.
-        Returns the compact report, or 'running' (then call wait_task)."""
+        Returns the compact report, or 'running' (then call wait_task). wait_seconds=0 launches it in the
+        background and returns at once: use it to run several tasks in parallel, then wait_any / wait_all."""
         return await call(partial(orch.run_task, task_id, wait_seconds))
 
     @mcp.tool()
@@ -99,6 +101,20 @@ def build_server(orch: Orchestrator) -> FastMCP:
     async def wait_task(task_id: str, wait_seconds: float = 540) -> str:
         """Keep waiting for a running task; returns the compact report when it stops."""
         return await call(partial(orch.wait_task, task_id, wait_seconds))
+
+    @mcp.tool()
+    async def wait_any(task_ids: list[str], wait_seconds: float = 540) -> str:
+        """Block until at least one of task_ids stops running (checks_passed, checks_failed, agent_error
+        — includes timeouts —, interrupted, ...) or wait_seconds elapse. Returns the compact report of every
+        task already stopped plus one status line per task still running. Pass only tasks you have not
+        reviewed yet."""
+        return await call(partial(orch.wait_any, task_ids, wait_seconds))
+
+    @mcp.tool()
+    async def wait_all(task_ids: list[str], wait_seconds: float = 540) -> str:
+        """Block until every task in task_ids stops running or wait_seconds elapse. Returns one status line
+        per task; when all stopped, also each compact report (consolidated summary)."""
+        return await call(partial(orch.wait_all, task_ids, wait_seconds))
 
     @mcp.tool()
     async def get_diff(task_id: str, path: str | None = None, max_lines: int = 200) -> str:
@@ -123,10 +139,16 @@ def build_server(orch: Orchestrator) -> FastMCP:
             [f.model_dump() for f in feedback] if feedback else None, extra_rounds, wait_seconds))
 
     @mcp.tool()
-    async def finish_task(task_id: str, action: Literal["merge", "keep", "discard"]) -> str:
-        """merge: squash into the base branch (approved only; user's tree must be clean). keep: leave the branch.
-        discard: delete worktree and branch. Ask the user before merge."""
-        return await call(partial(orch.finish_task, task_id, action))
+    async def finish_task(
+        task_id: str, action: Literal["merge", "keep", "discard"], auto_resolve_conflicts: bool = True,
+    ) -> str:
+        """merge: squash into the base branch (approved only; user's tree must be clean). If the base branch
+        advanced, the task is first rebased onto it and its command ACs re-run; on rebase conflicts Gemini gets
+        up to 2 special rounds to resolve them (protected/seed files are never touched), else the rebase is
+        aborted, the worktree restored and the conflicted files reported (status conflict) for your decision.
+        auto_resolve_conflicts=False skips Gemini and reports the conflict at once.
+        keep: leave the branch. discard: delete worktree and branch. Ask the user before merge."""
+        return await call(partial(orch.finish_task, task_id, action, auto_resolve_conflicts))
 
     @mcp.tool()
     async def list_artifacts(task_id: str) -> str:

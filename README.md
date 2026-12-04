@@ -45,13 +45,47 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 | Tool | Uso |
 |---|---|
 | `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model`, `link_dirs` (enlaza dirs pesados sin copiar) |
-| `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`) |
+| `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`; `wait_seconds=0` la lanza en background) |
+| `wait_any` / `wait_all` | Espera varias tareas en paralelo: la primera que termine (con su reporte y el estado del resto) o todas (resumen consolidado) |
 | `retry_task` | Reanuda una tarea interrumpida o fallida en su worktree y rama `gemini/T-000N` sin perder commits previos (`extra_instructions`, `reset_budget`) |
 | `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo o directorio —los binarios multimedia se resumen en 1 línea—, cola del log de Gemini) |
 | `list_artifacts` | Lista completa de artefactos multimedia (imagen, video, audio) con tamaño, dimensiones y ruta absoluta en el worktree |
 | `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
-| `finish_task` | `merge` (squash en tu rama base), `keep`, `discard` |
+| `finish_task` | `merge` (squash en tu rama base; si avanzó, rebase previo + re-check de ACs y resolución de conflictos por Gemini — `auto_resolve_conflicts`), `keep`, `discard` |
 | `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
+
+## Tareas en paralelo (`wait_any` / `wait_all`)
+
+Cada tarea vive en su propio worktree, rama, hilo y procesos, así que tareas independientes pueden correr a la vez:
+
+```text
+create_task × 3                     → T-0001, T-0002, T-0003
+run_task(T-000N, wait_seconds=0)    → "running" al instante (×3, no bloquea)
+wait_any([T-0001, T-0002, T-0003])  → reporte de la(s) que terminó + 1 línea por las que siguen
+  … revisa esa tarea (submit_review / finish_task) …
+wait_any([las que siguen])          → siguiente
+wait_all([...])                     → espera todas; con todas listas devuelve una línea por tarea + cada reporte
+```
+
+- **Terminada** = ya no corre: `checks_passed`, `checks_failed`, `agent_error` (incluye timeout de `agy`, marcado `agent_error (timeout)`), `interrupted`, `conflict`… Una tarea nunca lanzada (`created`) cuenta como terminada para no bloquear.
+- `wait_any` devuelve el reporte de **todas** las tareas ya terminadas de la lista: pásale solo las que aún no revisaste. Si se agota `wait_seconds` sin cambios responde `ninguna … terminó`.
+- `wait_all` con timeout devuelve solo las líneas de estado (`k/n terminadas`); los reportes llegan cuando terminan todas.
+- Máximo 32 IDs por llamada; IDs duplicados se ignoran. Las tareas que corren en otra sesión de Claude Code se consultan por sondeo (cada 2 s).
+- **Concurrencia:** el lock del orquestador solo protege transiciones cortas de estado (SQLite + registro de hilos); nunca se mantiene mientras corren `agy`, los checks o `setup_command`. Las escrituras de metadatos git sobre tu repo (crear/eliminar worktrees, `info/exclude`, squash merge) se serializan con un lock por repo.
+- **Aislamiento de procesos (Windows):** Job Objects anidados — servidor (`KILL_ON_JOB_CLOSE`) → tarea → proceso. Cancelar una tarea (`finish_task(discard)`) termina el job de esa tarea: su `agy`, sus checks y cualquier nieto, incluso huérfanos cuyo padre ya murió, sin tocar las demás tareas. El timeout de un comando mata solo el job de ese proceso. Los procesos arrancan suspendidos y se reanudan tras entrar en los jobs, así que ningún nieto escapa. En POSIX cada proceso tiene su propia sesión/grupo (`killpg`).
+- Paraleliza solo tareas **independientes** (archivos distintos): cada merge es un squash sobre tu rama base; si una segunda tarea toca lo mismo, su `merge` hará rebase y Gemini intentará resolver el conflicto (ver abajo).
+
+## Integración con la rama base (`finish_task(merge)`)
+
+`finish_task(task_id, "merge", auto_resolve_conflicts=True)` (solo tareas `approved`, con tu repo limpio y en la rama base):
+
+1. **Rama base sin cambios** desde que se creó el worktree → squash merge directo.
+2. **Rama base avanzó** → el historial de la tarea se aplana en 1 commit sobre su `merge-base` y se hace `git rebase <rama base>` en el worktree:
+   - **Rebase limpio** → se re-ejecutan los ACs `command` sobre el resultado integrado. Si pasan, squash merge; si fallan, la tarea pasa a `checks_failed` con la rama ya rebasada (`submit_review(revise)` para que Gemini lo arregle) y tu rama no se toca.
+   - **Conflictos** → ronda especial de `agy` en el worktree (prompt `prompts/resolve.md`) con los archivos en conflicto: resolver los marcadores `<<<<<<<`/`=======`/`>>>>>>>` conservando ambas intenciones, `git add`, `git rebase --continue` (sin editor: `GIT_EDITOR=true`) y volver a pasar los ACs `command`. Si Gemini resuelve los marcadores pero no continúa el rebase, el servidor hace el `git add` + `--continue` por él. Máximo **2 intentos**: el segundo recibe el motivo del fallo del primero (marcadores restantes, salida de los ACs fallidos) y usa `fallback_model` si la tarea lo tiene. Logs: `runs/<task_id>/merge-r<ronda>-a<intento>.log`.
+   - **Si tras 2 intentos quedan conflictos o fallan los ACs** (o `auto_resolve_conflicts=False`, o el conflicto está en una ruta protegida) → `git rebase --abort`, el worktree vuelve **exactamente** a su estado previo al merge (mismo `HEAD` e historial, sin archivos nuevos, ACs con su resultado anterior), la tarea queda en `conflict` y el reporte lista los archivos en conflicto y el motivo. Decides tú: `submit_review(revise)` (el servidor inicia el merge con la rama base para que Gemini lo resuelva con tu feedback), `finish_task(keep)` para resolverlo a mano o `discard`.
+3. **Rutas protegidas y `seed_files`**: nunca se delegan. Un conflicto en una ruta protegida aborta sin llamar a Gemini. Durante la resolución, se fotografía el estado de las rutas protegidas al detenerse el rebase y cualquier cambio de Gemini sobre ellas (editar, borrar o crear archivos) se revierte antes de continuar; el reporte lo indica.
+4. Si la rama base vuelve a avanzar mientras Gemini resuelve, responde `merge_blocked`: llama `finish_task(merge)` de nuevo.
 
 ## Reanudar tareas (`retry_task`)
 
@@ -75,7 +109,7 @@ Además de las herramientas acotadas (`get_diff` y `get_log` mantienen sus lími
 |---|---|---|
 | `cgm://config` | `application/toml` | Texto literal del archivo `config.toml` activo, leído del disco en cada consulta (si no existe, devuelve un comentario TOML indicándolo). **Aviso de seguridad:** este recurso devuelve el archivo tal cual, así que **no guardes secretos, tokens ni credenciales en `config.toml`**. |
 | `cgm://tasks/{task_id}/log` | `text/plain` | Todos los logs `r<R>-i<I>.log` de la tarea en orden numérico, sin truncar, separados por encabezados `===== ronda R · iter I =====`. Funciona también con tareas cerradas. |
-| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Los binarios multimedia (salvo `.svg`) se resumen como `[binario multimedia] <ruta> (añadido\|modificado\|eliminado, <antes> → <después>)` sin volcar su contenido. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes de `merge_base_into`), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
+| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Los binarios multimedia (salvo `.svg`) se resumen como `[binario multimedia] <ruta> (añadido\|modificado\|eliminado, <antes> → <después>)` sin volcar su contenido. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes del rebase), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
 | `cgm://tasks/{task_id}/artifacts` | `text/plain` | Lista completa sin truncar de artefactos multimedia añadidos o modificados en la tarea (mismo formato que `list_artifacts`: ruta relativa, tamaño, dimensiones `WxH` si se conocen y ruta absoluta en el worktree). Disponible mientras exista el worktree; los archivos ignorados por git no se commitean ni se listan. |
 
 ## Flujo multimedia (ejemplo breve)
@@ -125,13 +159,13 @@ En cada iteración se resuelve el modelo con esta prioridad:
 
 ## Garantías
 
-- Tu rama y tu árbol de trabajo no se tocan hasta `finish_task(merge)`, que exige árbol limpio y estar en la rama base.
+- Tu rama y tu árbol de trabajo no se tocan hasta `finish_task(merge)`, que exige árbol limpio y estar en la rama base. El rebase y la resolución de conflictos ocurren solo en el worktree de la tarea; si fallan, se deshacen.
 - Solo los checks deterministas marcan ACs `command` como pass; solo Claude aprueba.
 - Archivos protegidos (y `seed_files`) modificados por Gemini se revierten y se reportan.
 - `copy_untracked` (p. ej. `.env`) y lo que cree `setup_command` nunca se commitean.
 - Presupuestos: 3 iteraciones internas × 3 rondas por defecto.
 - Varias sesiones de Claude Code pueden compartir el estado: cada tarea en curso registra el PID de su sesión, y las demás no la interrumpen ni la relanzan. Los IDs se reservan de forma atómica.
-- En Windows, `agy` y los checks corren dentro de un Job Object: si el servidor muere (aunque sea forzado), sus procesos hijos mueren con él.
+- En Windows, `agy` y los checks corren dentro de Job Objects anidados: si el servidor muere (aunque sea forzado), sus procesos hijos mueren con él; cancelar una tarea mata solo su árbol de procesos (huérfanos incluidos), no el de otras tareas en paralelo.
 
 ## Seguridad
 

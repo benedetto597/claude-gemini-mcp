@@ -160,7 +160,7 @@ def test_merge_conflict_sets_conflict_and_revise_resolves(orch, git_repo):
     o.submit_review(tid, "approve")
     (git_repo / "src" / "app.py").write_text("MAIN\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "main moved")
-    out = o.finish_task(tid, "merge")
+    out = o.finish_task(tid, "merge", auto_resolve_conflicts=False)
     assert "conflict" in out and "src/app.py" in out
     assert o.store.get(tid).status == TaskStatus.CONFLICT
     o.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=60)

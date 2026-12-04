@@ -45,12 +45,6 @@ def _bullets(items: list[str]) -> str:
 
 
 def render_prompt(task: Task, check_failures: dict[str, str], template_path: Path | None = None) -> str:
-    criteria = []
-    for ac in task.acceptance_criteria:
-        line = f"- **{ac.id}** [{ac.type}] {ac.description}"
-        if ac.command:
-            line += f"\n  - Comando de verificación: `{ac.command}`"
-        criteria.append(line)
     feedback = [f"[{f.ac_id or 'general'}] {f.comment}" for f in task.feedback]
     failures = (
         "\n\n".join(f"### {ac_id}\n```\n{out}\n```" for ac_id, out in check_failures.items())
@@ -59,10 +53,45 @@ def render_prompt(task: Task, check_failures: dict[str, str], template_path: Pat
     return Template(_load_template(template_path)).safe_substitute(
         title=task.title,
         spec=task.spec,
-        criteria="\n".join(criteria),
+        criteria=_criteria_lines(task),
         context_files=_bullets(task.context_files),
         protected_paths=_bullets(task.protected_paths),
         feedback=_bullets(feedback),
+        check_failures=failures,
+    )
+
+
+def _criteria_lines(task: Task) -> str:
+    lines = []
+    for ac in task.acceptance_criteria:
+        line = f"- **{ac.id}** [{ac.type}] {ac.description}"
+        if ac.command:
+            line += f"\n  - Comando de verificación: `{ac.command}`"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def render_resolve_prompt(
+    task: Task, onto: str, conflict_files: list[str], check_failures: dict[str, str],
+    problem: str, attempt: int, max_attempts: int,
+) -> str:
+    """Prompt for the special agy round that resolves rebase conflicts in finish_task(merge)."""
+    template = resources.files("claude_gemini_mcp").joinpath("prompts/resolve.md").read_text(encoding="utf-8")
+    failures = (
+        "\n\n".join(f"### {ac_id}\n```\n{out}\n```" for ac_id, out in check_failures.items())
+        if check_failures else NONE
+    )
+    return Template(template).safe_substitute(
+        title=task.title,
+        spec=task.spec,
+        base_branch=task.base_branch,
+        onto=onto[:10],
+        attempt=attempt,
+        max_attempts=max_attempts,
+        conflict_files=_bullets(conflict_files),
+        criteria=_criteria_lines(task),
+        protected_paths=_bullets(task.protected_paths),
+        problem=problem or NONE,
         check_failures=failures,
     )
 
@@ -124,7 +153,8 @@ def run_agent(
     argv = build_agy_argv(settings, prompt_file)
     argv[0] = shutil.which(argv[0]) or argv[0]  # honours PATHEXT (.cmd/.bat shims) on Windows
     try:
-        res = run_process(argv, worktree, settings.agy_timeout_s, log_path=log_path, on_start=on_start)
+        res = run_process(argv, worktree, settings.agy_timeout_s, log_path=log_path, on_start=on_start,
+                          env=settings.agent_env or None)
     except FileNotFoundError:
         return AgentResult(
             ok=False, exit_code=None, timed_out=False, summary="",

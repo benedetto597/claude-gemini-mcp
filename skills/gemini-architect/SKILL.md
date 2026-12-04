@@ -30,6 +30,18 @@ Tú (Claude) eres el **arquitecto**: piensas, decides, defines criterios y aprue
 1. `create_task(repo_path, title, spec, acceptance_criteria, context_files?, protected_paths?, seed_files?, copy_untracked?, setup_command?, max_inner_iterations?, max_outer_rounds?, model?, fallback_model?, link_dirs?)` → `T-000N`. Si responde `setup_error`, corrige el comando y crea otra tarea (descarta la anterior con `finish_task(discard)`).
 2. `run_task(task_id)` → reporte compacto. Si dice `running`, llama `wait_task(task_id)`.
 
+### Varias tareas en paralelo (`wait_any` / `wait_all`)
+
+Si el trabajo se divide en tareas **independientes** (archivos distintos, sin depender una del resultado de otra):
+1. `create_task` para cada una.
+2. `run_task(id, wait_seconds=0)` para cada una → devuelve `running` al instante; todas corren a la vez.
+3. `wait_any([ids pendientes])` → reporte compacto de la(s) que terminó + estado del resto. Revísala (`get_diff`, `submit_review`, `finish_task`) y vuelve a llamar `wait_any` **solo con las que siguen pendientes** (devuelve el reporte de toda tarea ya terminada que le pases).
+4. `wait_all(ids)` si prefieres revisar todas juntas: con timeout devuelve `k/n terminadas` y solo líneas de estado; al terminar todas, una línea por tarea + cada reporte.
+- `agent_error (timeout)` en la línea de estado = timeout de `agy` → `retry_task`.
+- Haz `merge` de una en una: si la rama base avanzó, `merge` hace rebase y Gemini resuelve los conflictos (hasta 2 intentos); si aun así queda en `conflict`, decide (ver §4).
+- Cancelar una (`finish_task(discard)`) mata solo sus procesos; las demás siguen.
+- No paralelices tareas que tocan los mismos archivos: crea la segunda después de mergear la primera.
+
 ### Reanudar tareas (`retry_task` vs `create_task`)
 
 Usa `retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` en lugar de `create_task` cuando quieras continuar la misma tarea sin perder el worktree ni los commits existentes en `gemini/T-000N`:
@@ -70,8 +82,11 @@ El reporte trae: archivos tocados (+/−), artefactos multimedia (ruta relativa,
 
 `finish_task(task_id, action)`:
 - **Pregunta al usuario antes de `merge`** (squash en su rama base; exige su árbol limpio y en esa rama).
-- `merge_blocked`: dile al usuario qué limpiar o qué rama activar.
-- `conflict`: `submit_review(revise)` para que Gemini resuelva el conflicto; luego approve + merge.
+- Si la rama base avanzó, `merge` hace `git rebase` en el worktree y re-ejecuta los ACs `command` antes del squash. Ante conflictos lanza sola una ronda de Gemini para resolverlos (máx. 2 intentos; nunca toca rutas protegidas ni `seed_files`). `auto_resolve_conflicts=False` desactiva esa ronda (útil si el conflicto es de diseño y prefieres decidirlo tú).
+- Respuesta `merged` con nota "resueltos por Gemini": revisa el resultado en el commit de tu rama base si el conflicto era delicado.
+- `merge_blocked`: dile al usuario qué limpiar o qué rama activar (o, si la rama base avanzó durante la integración, repite `merge`).
+- `checks_failed` tras un rebase limpio: la integración rompió ACs; `submit_review(revise)` con feedback y luego approve + merge.
+- `conflict` (rebase abortado, worktree intacto; el reporte lista archivos y motivo): elige con el usuario → `submit_review(revise, feedback=cómo combinar)` para que Gemini integre la rama base, `keep` para resolverlo a mano en la rama, o `discard`.
 - `keep`: deja la rama `gemini/T-000N` para revisión manual. `discard`: borra todo.
 
 ## Tareas multimedia
@@ -109,6 +124,6 @@ Elige la herramienta según si el trabajo es creativo o determinista:
 
 ## Reglas
 
-- Una tarea = un objetivo coherente. Divide trabajos grandes en varias tareas secuenciales.
+- Una tarea = un objetivo coherente. Divide trabajos grandes en varias tareas: secuenciales si dependen entre sí o tocan los mismos archivos; en paralelo (`wait_seconds=0` + `wait_any`) si son independientes.
 - Nunca copies la salida de Gemini al usuario completa; resume.
 - Tú respondes por la calidad: si dudas, `revise`, no `approve`.

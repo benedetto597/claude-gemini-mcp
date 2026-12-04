@@ -356,7 +356,7 @@ def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy,
         git(git_repo, "add", "src/app.py", "main_only.txt")
         git(git_repo, "commit", "-q", "-m", "main moved with unrelated file")
 
-        conflict_out = orch.finish_task(tid, "merge")
+        conflict_out = orch.finish_task(tid, "merge", auto_resolve_conflicts=False)
         assert "conflict" in conflict_out and "src/app.py" in conflict_out
 
         # Revise resolves conflict and merges main into task branch

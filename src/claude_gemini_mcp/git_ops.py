@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -20,6 +22,9 @@ _FALLBACK_IDENTITY = ["-c", "user.name=claude-gemini-mcp", "-c", "user.email=nor
 _EXCLUDE_LOCK = threading.Lock()
 _BLOCK_START_PREFIX = b"# >>> claude-gemini-mcp "
 _ADDED_NL_MARKER = b"# cgm:added-leading-nl\n"
+_CONFLICT_MARKER_RE = re.compile(rb"^(?:<{7}|>{7})(?:[ \t]|\r?$)", re.MULTILINE)
+# Non-interactive git for rebase steps: never open an editor (commit message of --continue).
+NO_EDITOR_ENV = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"}
 
 
 class GitError(RuntimeError):
@@ -33,10 +38,11 @@ class FileStat:
     deleted: int
 
 
-def _run(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
+def _run(args: list[str], cwd: Path, check: bool = True,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-        encoding="utf-8", errors="replace",
+        encoding="utf-8", errors="replace", env={**os.environ, **env} if env else None,
     )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {proc.stderr.strip() or proc.stdout.strip()}")
@@ -328,6 +334,86 @@ def merge_base_into(worktree: Path, base_branch: str, abort_on_conflict: bool = 
             _run(["merge", "--abort"], worktree, check=False)
         return False
     return True
+
+
+def rev_parse(repo: Path, ref: str) -> str:
+    return run_git(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], repo)
+
+
+def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    return _run(["merge-base", "--is-ancestor", ancestor, descendant], repo, check=False).returncode == 0
+
+
+def rebase_in_progress(worktree: Path) -> bool:
+    for name in ("rebase-merge", "rebase-apply"):
+        raw = _run(["rev-parse", "--git-path", name], worktree, check=False).stdout.strip()
+        if raw and (Path(worktree) / raw).exists():
+            return True
+    return False
+
+
+def squash_onto(worktree: Path, parent: str, message: str) -> str:
+    """Replace the branch history with one commit on `parent` holding the current HEAD tree.
+
+    Index and working tree are untouched (same tree), so untracked/local-only files survive."""
+    tree = run_git(["rev-parse", "HEAD^{tree}"], worktree)
+    commit = run_git([*_identity(worktree), "commit-tree", tree, "-p", parent, "-m", message], worktree)
+    run_git(["reset", "-q", "--soft", commit], worktree)
+    return commit
+
+
+def _rebase(worktree: Path, args: list[str]) -> tuple[bool, str]:
+    proc = _run([*_identity(worktree), "-c", "core.editor=true", "rebase", *args], worktree,
+                check=False, env=NO_EDITOR_ENV)
+    return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+
+
+def start_rebase(worktree: Path, onto: str) -> tuple[bool, str]:
+    return _rebase(worktree, [onto])
+
+
+def continue_rebase(worktree: Path) -> tuple[bool, str]:
+    """`rebase --continue`; a step left empty by the resolution is skipped instead of failing."""
+    ok, out = _rebase(worktree, ["--continue"])
+    if ok or not rebase_in_progress(worktree) or conflicted_files(worktree):
+        return ok, out
+    if _run(["diff", "--cached", "--quiet"], worktree, check=False).returncode == 0:
+        return _rebase(worktree, ["--skip"])
+    return ok, out
+
+
+def abort_rebase(worktree: Path) -> None:
+    if rebase_in_progress(worktree):
+        _run(["rebase", "--abort"], worktree, check=False)
+
+
+def reset_hard(worktree: Path, ref: str) -> None:
+    run_git(["reset", "-q", "--hard", ref], worktree)
+
+
+def stage_paths(worktree: Path, paths: list[str]) -> None:
+    if paths:
+        run_git(["add", "-A", "--", *(f":(literal){p}" for p in paths)], worktree)
+
+
+def tracked_files(worktree: Path) -> list[str]:
+    out = run_git(["ls-files", "-z"], worktree)
+    return list(dict.fromkeys(p for p in out.split("\0") if p))
+
+
+def has_conflict_markers(path: Path) -> bool:
+    try:
+        return bool(_CONFLICT_MARKER_RE.search(Path(path).read_bytes()))
+    except OSError:
+        return False
+
+
+def remove_path(path: Path) -> None:
+    p = Path(path)
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    elif p.exists() or p.is_symlink():
+        p.unlink()
 
 
 def squash_merge(repo: Path, branch: str, message: str) -> str:

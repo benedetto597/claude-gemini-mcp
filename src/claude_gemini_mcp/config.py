@@ -28,6 +28,8 @@ class Settings:
     prompt_template: Path | None = None
     link_dirs: list[str] = field(default_factory=list)
     config_path: Path | None = None
+    # Extra env vars for the agy process (internal: set per call, e.g. GIT_EDITOR during rebases).
+    agent_env: dict[str, str] = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -54,7 +56,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
     if path.is_file():
         with path.open("rb") as fh:
             values = tomllib.load(fh)
-    allowed = {f.name for f in dataclasses.fields(Settings)} - {"data_dir", "config_path"}
+    allowed = {f.name for f in dataclasses.fields(Settings)} - {"data_dir", "config_path", "agent_env"}
     unknown = sorted(set(values) - allowed)
     if unknown:
         raise ValueError(f"Claves desconocidas en {path}: {', '.join(unknown)}")
