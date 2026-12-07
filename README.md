@@ -54,6 +54,33 @@ Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación 
 | `finish_task` | `merge` (squash en tu rama base; si avanzó, rebase previo + re-check de ACs y resolución de conflictos por Gemini — `auto_resolve_conflicts`), `keep`, `discard` |
 | `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
 
+## Real usage
+
+Snapshot generated on 2026-12-07 with `python scripts/usage_stats.py --markdown`.
+
+| Metric | Value |
+| --- | --- |
+| Finalized tasks | 46 (2026-12-01 to 2026-12-07) |
+| Final status | 35 merged (76.1%), 11 discarded (23.9%) |
+| Approved in round 1 | 22/35 (62.9%) |
+| Outer rounds (approved) | 1.0 median / 1.46 mean |
+| Inner iterations per task | 1.0 median |
+| Wall time per task | 9m 48s median (32 tasks with timing metrics) |
+| Acceptance criteria evaluated | 146 (86.3% command, 13.7% review) |
+| Distinct repositories | 9 |
+
+## Worked example
+
+End-to-end flow for a fictional task (*"add a CSV export with tests"*):
+
+1. **Spec & ACs:** The architect defines the behavior (`export_csv(rows)` in `src/export.py`, UTF-8 header + escaping) and deterministic `command` ACs (`AC-1`: `pytest tests/test_export.py -q`, `AC-2`: `ruff check src/export.py`) plus one `review` AC (`AC-3`: edge cases and clean API).
+2. **`create_task`:** Creates an isolated git worktree and branch `gemini/T-0001` from the current base branch, optionally seeding protected acceptance tests.
+3. **`run_task`:** Launches Gemini in the worktree. Inside the inner loop (without calling Claude), Gemini implements `src/export.py` and `tests/test_export.py`, commits, and the server runs `AC-1` and `AC-2` automatically—retrying on failure with the failing check output.
+4. **Compact report:** Once checks pass (`checks_passed`), the server returns a short report (≤3,000 chars) listing AC verdicts, changed files, commit summary, and execution metrics.
+5. **`get_diff`:** The architect inspects only the key changed files (e.g., `get_diff(task_id, path="src/export.py")`) to verify edge cases for `AC-3` without reading full worker logs.
+6. **`submit_review(approve)`:** Marks `AC-3` as `pass` and moves the task to `approved` (or uses `revise` with per-AC feedback to trigger another round if changes are needed).
+7. **`finish_task(merge)`:** Squash-merges `gemini/T-0001` onto the base branch (rebasing and re-checking ACs first if the base branch moved), then deletes the temporary worktree and branch.
+
 ## Tareas en paralelo (`wait_any` / `wait_all`)
 
 Cada tarea vive en su propio worktree, rama, hilo y procesos, así que tareas independientes pueden correr a la vez:
