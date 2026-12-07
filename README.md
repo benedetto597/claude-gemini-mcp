@@ -1,215 +1,419 @@
 # claude-gemini-mcp
 
-Servidor MCP local para que **Claude Code sea el arquitecto** (piensa, decide, define criterios de aceptación y aprueba) y **Gemini sea el obrero** (implementa) mediante **Antigravity CLI (`agy`)** con tu licencia Google AI Pro. Objetivo: ahorrar cuota de Claude sin perder control de calidad.
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![MCP](https://img.shields.io/badge/MCP-FastMCP-informational)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+A local MCP server where **Claude Code acts as the architect** (designs, defines acceptance criteria, reviews, approves) and **Gemini acts as the worker** (implements) via **Antigravity CLI (`agy`)** on a Google AI Pro license. Every task runs inside an isolated Git worktree with an autonomous implement-commit-verify loop that saves Claude quota without giving up quality control.
+
+## Overview
+
+Delegating implementation to a second model only pays off if the architect does not have to read raw transcripts or baby-sit retries. Existing open-source tools surveyed in November 2026 did not combine Claude-as-architect, Gemini-as-worker, and a deterministic acceptance-criteria (AC) loop:
+
+- [VKirill/antigravity-for-claude-code](https://github.com/VKirill/antigravity-for-claude-code) established the right role split, but was archived in June 2026 and depended on `tmux`.
+- [shinpr/Galley](https://dev.to/shinpr/a-second-pair-of-eyes-for-claude-code-building-galley-a-local-runner-that-checks-the-work-before-9ie) introduced ID-addressed acceptance criteria and structured verdicts, without Gemini.
+
+`claude-gemini-mcp` combines the architect/worker split of the former with the acceptance-criteria verification loop of the latter. See the full design document in [docs/superpowers/specs/2026-11-30-claude-gemini-orchestra-design.md](docs/superpowers/specs/2026-11-30-claude-gemini-orchestra-design.md).
+
+### Real-world usage snapshot
+
+Generated on 2026-12-07 with `python scripts/usage_stats.py --markdown`:
+
+| Metric | Value |
+| --- | --- |
+| Finished tasks | 48 (2026-12-01 to 2026-12-07) |
+| Final outcomes | 37 merged (77.1%), 11 discarded (22.9%) |
+| Approved on round 1 | 24/37 (64.9%) |
+| Outer rounds (approved) | 1.0 median / 1.43 mean |
+| Inner iterations per task | 1.0 median |
+| Time per task | 9m 36s median (34 tasks with timing metrics) |
+| Acceptance criteria evaluated | 154 (85.7% `command`, 14.3% `review`) |
+| Distinct repositories | 10 |
+
+## Features
+
+- **Isolated Git worktrees and branches**: each task runs on `gemini/T-000N` in its own worktree; the base branch and working tree are untouched until `finish_task(merge)`.
+- **Autonomous inner loop**: runs `agy`, commits changes, enforces protected paths, executes shell acceptance checks, and retries within budget without spending Claude tokens.
+- **Deterministic + review acceptance criteria**: `command` ACs pass strictly on exit code `0` (`bash`, `powershell`, or `cmd`); `review` ACs are judged by Claude.
+- **Protected paths and seeded tests**: `seed_files` are committed before the worker starts and automatically added to `protected_paths`; any worker edit to protected paths is reverted and flagged.
+- **Parallel task execution**: run independent tasks concurrently (`wait_seconds=0`) and coordinate with `wait_any` or `wait_all`, backed by per-repo Git locks and nested Windows Job Objects (or POSIX process groups).
+- **Smart rebase and conflict resolution on merge**: if the base branch advances, `finish_task(merge)` squashes onto the merge-base, rebases, re-runs `command` ACs, and gives Gemini up to 2 attempts to resolve non-protected conflicts before rolling back cleanly.
+- **Resumable execution (`retry_task`)**: continues timed-out, interrupted, or failed tasks in their existing worktree with PID-based cross-session locking and atomic SQLite claiming.
+- **Dynamic model routing**: configure a default model in `config.toml`, override per task with `model`, and automatically escalate to `fallback_model` on iteration 3+ after two consecutive `command` AC failures.
+- **Multimedia artifact tracking**: detects added or modified images, video, and audio, parses image dimensions from headers using the stdlib (optional Pillow fallback), and keeps binary payloads out of diffs.
+- **Zero-copy directory linking (`link_dirs`)**: attaches heavy untracked directories (e.g. `node_modules`) via NTFS junctions on Windows or symlinks on POSIX without copying.
+- **Compact reports and untruncated MCP resources**: tool responses stay under `report_max_chars` (default 3,000 chars), while `cgm://` resources expose full logs, diffs, artifacts, and active configuration on demand.
+
+## Architecture
+
+### End-to-end execution flow
+
+```mermaid
+sequenceDiagram
+    actor C as Claude Code (Architect)
+    participant S as MCP Server (Orchestrator)
+    participant W as Git Worktree (gemini/T-000N)
+    participant G as Antigravity CLI (agy)
+    participant K as AC Checks (Shell)
+
+    C->>S: create_task(spec, ACs, seed_files, setup_command)
+    S->>W: git worktree add + commit seed_files + setup_command
+    S-->>C: task created (T-000N)
+
+    C->>S: run_task(T-000N)
+    loop Inner loop (up to max_inner_iterations, no Claude tokens)
+        S->>W: write .cgm/prompt.md
+        S->>G: invoke agy in worktree (with model or fallback_model)
+        G-->>W: edit files and run local commands
+        S->>W: commit changes and revert protected_paths
+        S->>K: run command ACs
+        K-->>S: pass / fail + output tail
+    end
+    S-->>C: compact report (capped at report_max_chars)
+
+    opt Selective inspection
+        C->>S: get_diff(path) / list_artifacts / get_log
+        S-->>C: bounded diff, media metadata, or log tail
+    end
+
+    alt Changes needed
+        C->>S: submit_review(revise, feedback)
+        S->>G: start next outer round with per-AC feedback
+    else All ACs pass
+        C->>S: submit_review(approve, ac_results)
+        S-->>C: status approved
+        C->>S: finish_task(merge)
+        S->>W: rebase if base advanced + re-run checks (auto-resolve conflicts)
+        S->>W: squash merge into base branch and remove worktree
+        S-->>C: merged commit SHA
+    end
 ```
-Claude ──create_task(spec + ACs)──► servidor ──► worktree aislado (rama gemini/T-000N)
-                                       │
-                                       ├─ loop interno (sin Claude): agy -p → commit → checks (ACs command) → reintento
-                                       │
-Claude ◄──── reporte compacto (≤3.000 chars) ◄┘
-Claude ──submit_review(approve | revise + feedback | reject)──► nueva ronda o cierre
-Claude ──finish_task(merge | keep | discard)
+
+### Task status state machine
+
+Every status below corresponds directly to `TaskStatus` in `src/claude_gemini_mcp/models.py`:
+
+```mermaid
+stateDiagram-v2
+    [*] --> created: create_task
+    [*] --> setup_error: setup_command fails
+
+    state "Non-final states" as active {
+        created --> running: run_task
+        running --> checks_passed: all command ACs pass
+        running --> checks_failed: inner budget exhausted
+        running --> agent_error: agy error or timeout
+        running --> interrupted: shutdown or dead owner PID
+
+        interrupted --> running: run_task / retry_task
+        agent_error --> running: retry_task / revise
+        checks_failed --> running: retry_task / revise
+        checks_passed --> running: submit_review(revise)
+        conflict --> running: submit_review(revise)
+
+        checks_passed --> approved: submit_review(approve)
+        checks_passed --> rejected: submit_review(reject)
+        checks_failed --> rejected: submit_review(reject)
+        agent_error --> rejected: submit_review(reject)
+        conflict --> rejected: submit_review(reject)
+
+        approved --> checks_failed: merge rebase breaks ACs
+        approved --> conflict: rebase conflict unresolved
+        setup_error
+    }
+
+    approved --> merged: finish_task(merge)
+    active --> kept: finish_task(keep) when idle
+    active --> discarded: finish_task(discard)
+
+    merged --> [*]
+    kept --> [*]
+    discarded --> [*]
 ```
 
-## Por qué existe
+### Core components
 
-Se investigaron proyectos open source (nov-2026). Ninguno cubría a la vez Claude-arquitecto + Gemini-obrero + loop con criterios de aceptación:
+| Module | Responsibility |
+| --- | --- |
+| `server.py` | FastMCP stdio server exposing the 12 MCP tools and 4 `cgm://` resources via `anyio.to_thread` |
+| `orchestrator.py` | Task lifecycle (`create`, `run`, `retry`, `wait*`, `submit_review`, `finish_task`), per-repo locking, rebase/conflict integration |
+| `loop.py` | Inner worker/check loop, model escalation (`resolve_model`), protected-path reversion, and task/iteration metric updates |
+| `worker.py` | Prompt rendering (`prompts/worker.md`, `prompts/resolve.md`), `agy` argv construction, execution, and JSON self-report parsing |
+| `checks.py` | Shell command runner (`bash`, `powershell`, `cmd`) and `command` AC verification |
+| `git_ops.py` | Worktree lifecycle, `info/exclude` blocks, binary-safe diffs, rebase helpers, and squash merge |
+| `store.py` | SQLite WAL persistence, atomic task ID reservation, cross-session `claim`, and stale-PID interruption |
+| `proc.py` | Subprocess runner with streaming logs, timeouts, nested Windows Job Objects (`ctypes`), and POSIX `killpg` |
+| `report.py` | Progressive-degradation report builder that fits within `report_max_chars` while preserving metrics |
+| `artifacts.py` | Multimedia discovery and header-only image dimension parsing (PNG, GIF, WebP, JPEG, SVG) |
+| `links.py` | Cross-platform directory links (`_winapi.CreateJunction` on Windows, `os.symlink` on POSIX) |
+| `models.py` / `config.py` | Pydantic v2 domain models (`Task`, `TaskStatus`, `AcceptanceCriterion`, `TaskMetrics`) and TOML/env settings |
 
-- [VKirill/antigravity-for-claude-code](https://github.com/VKirill/antigravity-for-claude-code): roles correctos, pero archivado (jun-2026) y dependiente de tmux.
-- [shinpr/Galley](https://dev.to/shinpr/a-second-pair-of-eyes-for-claude-code-building-galley-a-local-runner-that-checks-the-work-before-9ie): loop con ACs con ID y veredictos, sin Gemini.
+## Tech stack
 
-Este proyecto toma la división de roles del primero y el loop con ACs del segundo. Diseño completo: [docs/superpowers/specs/2026-11-30-claude-gemini-orchestra-design.md](docs/superpowers/specs/2026-11-30-claude-gemini-orchestra-design.md).
+| Layer | Technology |
+| --- | --- |
+| Language | Python >= 3.11 |
+| MCP server | `mcp` (FastMCP over stdio), `anyio` |
+| Validation & models | Pydantic v2 |
+| Worker agent | Antigravity CLI (`agy`) |
+| Isolation & VCS | Git worktrees, branches, rebase, squash merge |
+| Persistence | SQLite (WAL mode) |
+| Process management | Windows nested Job Objects (`ctypes`) / POSIX process groups (`setsid` + `killpg`) |
+| Directory linking | NTFS junctions (`_winapi.CreateJunction`) / POSIX symlinks |
+| Testing | `pytest`, simulated `agy` harness |
 
-## Requisitos
+## Getting started
 
-- Windows 11 (también funciona en Linux/macOS), Python ≥ 3.11, git ≥ 2.30, Git Bash (para ACs con sintaxis bash).
-- **Antigravity CLI (`agy`) instalado y con sesión iniciada** con tu cuenta AI Pro. Desde 2026-06-18 Gemini CLI dejó de servir cuentas personales/AI Pro; `agy` es el reemplazo oficial.
+### Prerequisites
 
-## Instalación
+- **OS**: Windows 11 (also works on Linux and macOS)
+- **Python**: >= 3.11
+- **Git**: >= 2.30 (plus **Git Bash** on Windows for default `bash` AC commands)
+- **Antigravity CLI (`agy`)**: installed and signed in with a Google AI Pro account. As of 2026-06-18, Gemini CLI stopped serving personal/AI Pro accounts; `agy` is the official replacement. Verify with `agy --help`.
+
+### Install
+
+**Windows (PowerShell):**
 
 ```powershell
+git clone https://github.com/benedetto597/claude-gemini-mcp.git
+cd claude-gemini-mcp
 .\scripts\install.ps1
 ```
 
-Crea `.venv`, instala el paquete, copia la skill `gemini-architect` a `~/.claude/skills/` y una config de ejemplo a `~/.claude-gemini-mcp/config.toml`. Después registra el MCP (el script imprime la ruta exacta):
+[scripts/install.ps1](scripts/install.ps1) creates `.venv`, installs the package in editable mode, copies the `gemini-architect` skill to `~/.claude/skills/gemini-architect`, and copies [config.example.toml](config.example.toml) to `~/.claude-gemini-mcp/config.toml` if one does not exist.
 
-```powershell
-claude mcp add gemini-worker -s user -- "C:\ruta\a\claude-gemini-mcp\.venv\Scripts\python.exe" -m claude_gemini_mcp
+**Linux / macOS (bash):**
+
+```bash
+git clone https://github.com/benedetto597/claude-gemini-mcp.git
+cd claude-gemini-mcp
+python3 -m venv .venv
+.venv/bin/pip install -e .
+mkdir -p ~/.claude/skills/gemini-architect ~/.claude-gemini-mcp
+cp -r skills/gemini-architect/* ~/.claude/skills/gemini-architect/
+cp -n config.example.toml ~/.claude-gemini-mcp/config.toml
 ```
 
-Reinicia Claude Code y pide, por ejemplo: *"delega a Gemini: añade paginación al endpoint /users con tests"*.
+### Register in Claude Code
 
-## Herramientas MCP
+Register the MCP server using the exact path to the virtual environment's Python executable (`install.ps1` prints the exact Windows command):
 
-| Tool | Uso |
-|---|---|
-| `create_task` | Crea la tarea: spec, ACs (`command`/`review`), `seed_files` (tests protegidos), `copy_untracked`, `setup_command`, `model`, `fallback_model`, `link_dirs` (enlaza dirs pesados sin copiar) |
-| `run_task` / `wait_task` | Ejecuta el loop interno y espera (devuelve `running` si tarda más de `wait_seconds`; `wait_seconds=0` la lanza en background) |
-| `wait_any` / `wait_all` | Espera varias tareas en paralelo: la primera que termine (con su reporte y el estado del resto) o todas (resumen consolidado) |
-| `retry_task` | Reanuda una tarea interrumpida o fallida en su worktree y rama `gemini/T-000N` sin perder commits previos (`extra_instructions`, `reset_budget`) |
-| `get_diff` / `get_log` | Detalle bajo demanda (diff por archivo o directorio —los binarios multimedia se resumen en 1 línea—, cola del log de Gemini) |
-| `list_artifacts` | Lista completa de artefactos multimedia (imagen, video, audio) con tamaño, dimensiones y ruta absoluta en el worktree |
-| `submit_review` | `approve` / `revise` (feedback por AC → nueva ronda) / `reject` |
-| `finish_task` | `merge` (squash en tu rama base; si avanzó, rebase previo + re-check de ACs y resolución de conflictos por Gemini — `auto_resolve_conflicts`), `keep`, `discard` |
-| `list_tasks` | Estado, modelos y resumen de métricas de las tareas |
+```powershell
+# Windows (PowerShell)
+claude mcp add gemini-worker -s user -- "C:\path\to\claude-gemini-mcp\.venv\Scripts\python.exe" -m claude_gemini_mcp
+```
 
-## Uso real
+```bash
+# Linux / macOS
+claude mcp add gemini-worker -s user -- "/path/to/claude-gemini-mcp/.venv/bin/python" -m claude_gemini_mcp
+```
 
-Instantánea generada el 2026-12-07 con `python scripts/usage_stats.py --markdown`.
+Restart Claude Code and ask, for example: *"delegate to Gemini: add pagination to the `/users` endpoint with tests"*.
 
-| Métrica | Valor |
+## Usage
+
+### MCP tools
+
+| Tool | Purpose |
 | --- | --- |
-| Tareas finalizadas | 48 (2026-12-01 a 2026-12-07) |
-| Estado final | 37 fusionadas (77.1%), 11 descartadas (22.9%) |
-| Aprobadas en la ronda 1 | 24/37 (64.9%) |
-| Rondas externas (aprobadas) | 1.0 mediana / 1.43 media |
-| Iteraciones internas por tarea | 1.0 mediana |
-| Tiempo por tarea | 9m 36s mediana (34 tareas con métricas de tiempo) |
-| Criterios de aceptación evaluados | 154 (85.7% command, 14.3% review) |
-| Repositorios distintos | 10 |
+| `create_task` | Creates a task in an isolated worktree (`gemini/T-000N`): `spec`, `acceptance_criteria` (`command`/`review`), `seed_files` (protected tests), `copy_untracked`, `setup_command`, `model`, `fallback_model`, and `link_dirs` |
+| `run_task` | Starts the inner loop and waits up to `wait_seconds` (default `540`); returns `running` on timeout, or launches immediately in the background with `wait_seconds=0` |
+| `wait_task` | Continues waiting for a running task and returns its compact report once stopped |
+| `wait_any` | Waits for parallel tasks and returns compact reports for all settled tasks plus one status line per task still running |
+| `wait_all` | Waits until all listed tasks finish, returning one status line per task plus every compact report |
+| `retry_task` | Resumes an interrupted, timed-out, or failed task in its existing worktree without losing prior commits (`extra_instructions`, `reset_budget`) |
+| `get_diff` | On-demand bounded diff (full task or single file/directory; binary media summarized in 1 line) |
+| `get_log` | Tail of Gemini's raw transcript for a specific `(round, iteration)` to diagnose `agent_error` |
+| `list_artifacts` | Full list of added or modified multimedia artifacts with size, dimensions (`WxH`), and absolute worktree path |
+| `submit_review` | Architect verdict: `approve` (marks `review` ACs, requires all ACs to pass), `revise` (per-AC feedback -> new round), or `reject` |
+| `finish_task` | Closes the task: `merge` (squash onto base branch with optional rebase and conflict resolution via `auto_resolve_conflicts`), `keep` (preserve branch, delete worktree), or `discard` (stop processes and delete worktree and branch) |
+| `list_tasks` | Lists tasks with status, round progress, configured/used models, and condensed metrics |
 
-## Ejemplo completo
+### MCP resources
 
-Flujo de principio a fin para una tarea ficticia (*"añadir exportación a CSV con tests"*):
+Beyond the size-capped tools, the server exposes untruncated read-only resources:
 
-1. **Spec y ACs:** El arquitecto define el comportamiento (`export_csv(rows)` en `src/export.py`, cabecera UTF-8 y escapado) y ACs `command` deterministas (`AC-1`: `pytest tests/test_export.py -q`, `AC-2`: `ruff check src/export.py`), más un AC `review` (`AC-3`: casos límite y API limpia).
-2. **`create_task`:** Crea un worktree git aislado y la rama `gemini/T-0001` a partir de la rama base actual, sembrando opcionalmente tests de aceptación protegidos.
-3. **`run_task`:** Lanza a Gemini en el worktree. Dentro del loop interno (sin llamar a Claude), Gemini implementa `src/export.py` y `tests/test_export.py`, hace commit y el servidor ejecuta `AC-1` y `AC-2` automáticamente, reintentando si alguno falla con la salida del check fallido.
-4. **Reporte compacto:** Cuando pasan los checks (`checks_passed`), el servidor devuelve un reporte breve (≤3.000 caracteres) con los veredictos de los ACs, los archivos modificados, el resumen de commits y las métricas de ejecución.
-5. **`get_diff`:** El arquitecto inspecciona solo los archivos clave modificados (p. ej., `get_diff(task_id, path="src/export.py")`) para verificar los casos límite de `AC-3` sin leer los logs completos de Gemini.
-6. **`submit_review(approve)`:** Marca `AC-3` como `pass` y pasa la tarea a `approved` (o usa `revise` con feedback por AC para iniciar otra ronda si hacen falta cambios).
-7. **`finish_task(merge)`:** Integra `gemini/T-0001` en la rama base mediante squash merge (haciendo rebase y re-ejecutando los ACs primero si la rama base avanzó) y después elimina el worktree y la rama temporales.
+| URI | MIME type | Content |
+| --- | --- | --- |
+| `cgm://config` | `application/toml` | Literal text of the active `config.toml` read from disk on each request (returns a TOML comment if missing). **Security notice:** do not store secrets, tokens, or credentials in `config.toml`. |
+| `cgm://tasks/{task_id}/log` | `text/plain` | All `r<R>-i<I>.log` transcripts in numeric order, untruncated, separated by round/iteration headers (works on closed tasks too). |
+| `cgm://tasks/{task_id}/diff` | `text/plain` | Full untruncated net diff from `work_base`/`base_commit` (or `merge-base` with the base branch) to `HEAD`. Binary media files (except `.svg`) are summarized without dumping bytes. On `finish_task`, a `runs/<task_id>/final.diff` snapshot is saved (before rebase on `merge`) and served after worktree removal. |
+| `cgm://tasks/{task_id}/artifacts` | `text/plain` | Full untruncated list of added/modified multimedia artifacts while the worktree exists (git-ignored files are omitted). |
 
-## Tareas en paralelo (`wait_any` / `wait_all`)
+### End-to-end example
 
-Cada tarea vive en su propio worktree, rama, hilo y procesos, así que tareas independientes pueden correr a la vez:
+Walkthrough for a sample task (*"add CSV export with tests"*):
+
+1. **Spec and ACs**: Claude writes a concise spec (`export_csv(rows)` in `src/export.py` with UTF-8 headers and escaping), deterministic `command` ACs (`AC-1`: `pytest tests/test_export.py -q`, `AC-2`: `ruff check src/export.py`), and a `review` AC (`AC-3`: edge cases and clean API).
+2. **`create_task`**: creates an isolated Git worktree and branch `gemini/T-0001` from `HEAD`, optionally committing protected acceptance tests via `seed_files`.
+3. **`run_task`**: runs Gemini inside the worktree. Without calling Claude, Gemini implements `src/export.py` and `tests/test_export.py`, commits, and the server automatically runs `AC-1` and `AC-2`, retrying with failure output if either fails.
+4. **Compact report**: once checks pass (`checks_passed`), the server returns a report capped at 3,000 characters containing AC statuses, changed files, Gemini's summary, and execution metrics.
+5. **`get_diff`**: Claude inspects only the files needed for `AC-3` (e.g., `get_diff("T-0001", path="src/export.py")`) without loading raw transcripts.
+6. **`submit_review(approve)`**: marks `AC-3` as `pass` and moves the task to `approved` (or sends `revise` with per-AC feedback for another round).
+7. **`finish_task(merge)`**: squash-merges `gemini/T-0001` onto the base branch (rebasing and re-checking ACs first if the base branch moved) and deletes the temporary worktree and branch.
+
+### Parallel execution (`wait_any` / `wait_all`)
+
+Each task owns its own worktree, branch, thread, and process tree, so independent tasks can run concurrently:
 
 ```text
-create_task × 3                     → T-0001, T-0002, T-0003
-run_task(T-000N, wait_seconds=0)    → "running" al instante (×3, no bloquea)
-wait_any([T-0001, T-0002, T-0003])  → reporte de la(s) que terminó + 1 línea por las que siguen
-  … revisa esa tarea (submit_review / finish_task) …
-wait_any([las que siguen])          → siguiente
-wait_all([...])                     → espera todas; con todas listas devuelve una línea por tarea + cada reporte
+create_task x 3                     -> T-0001, T-0002, T-0003
+run_task(T-000N, wait_seconds=0)    -> returns "running" immediately (x3)
+wait_any([T-0001, T-0002, T-0003])  -> report for settled task(s) + 1 status line per running task
+  ... review settled task (submit_review / finish_task) ...
+wait_any([remaining IDs])           -> next settled task
+wait_all([...])                     -> waits for all; returns status lines + every report when done
 ```
 
-- **Terminada** = ya no corre: `checks_passed`, `checks_failed`, `agent_error` (incluye timeout de `agy`, marcado `agent_error (timeout)`), `interrupted`, `conflict`… Una tarea nunca lanzada (`created`) cuenta como terminada para no bloquear.
-- `wait_any` devuelve el reporte de **todas** las tareas ya terminadas de la lista: pásale solo las que aún no revisaste. Si se agota `wait_seconds` sin cambios responde `ninguna … terminó`.
-- `wait_all` con timeout devuelve solo las líneas de estado (`k/n terminadas`); los reportes llegan cuando terminan todas.
-- Máximo 32 IDs por llamada; IDs duplicados se ignoran. Las tareas que corren en otra sesión de Claude Code se consultan por sondeo (cada 2 s).
-- **Concurrencia:** el lock del orquestador solo protege transiciones cortas de estado (SQLite + registro de hilos); nunca se mantiene mientras corren `agy`, los checks o `setup_command`. Las escrituras de metadatos git sobre tu repo (crear/eliminar worktrees, `info/exclude`, squash merge) se serializan con un lock por repo.
-- **Aislamiento de procesos (Windows):** Job Objects anidados — servidor (`KILL_ON_JOB_CLOSE`) → tarea → proceso. Cancelar una tarea (`finish_task(discard)`) termina el job de esa tarea: su `agy`, sus checks y cualquier nieto, incluso huérfanos cuyo padre ya murió, sin tocar las demás tareas. El timeout de un comando mata solo el job de ese proceso. Los procesos arrancan suspendidos y se reanudan tras entrar en los jobs, así que ningún nieto escapa. En POSIX cada proceso tiene su propia sesión/grupo (`killpg`).
-- Paraleliza solo tareas **independientes** (archivos distintos): cada merge es un squash sobre tu rama base; si una segunda tarea toca lo mismo, su `merge` hará rebase y Gemini intentará resolver el conflicto (ver abajo).
+- **Settled states**: any task no longer running (`checks_passed`, `checks_failed`, `agent_error` — timeouts appear as `agent_error (timeout)` — `interrupted`, `conflict`, etc.). A never-started `created` task counts as settled so waits do not hang.
+- **Limits & cross-session polling**: up to 32 unique IDs per call (duplicates deduplicated). Tasks owned by another Claude Code session are polled in SQLite every 2 seconds.
+- **Concurrency & isolation**: the orchestrator lock only guards short state transitions (never held while `agy`, checks, or `setup_command` execute); per-repo locks serialize Git metadata writes (`worktree`, `info/exclude`, squash merge). On Windows, nested Job Objects (`server` with `KILL_ON_JOB_CLOSE` -> `task` -> `process`, created suspended before assignment) ensure cancelling one task kills its entire tree including orphans without affecting sibling tasks. On POSIX, each subprocess runs in its own session/process group (`killpg`).
+- Only parallelize **independent** tasks (disjoint files); if two tasks modify the same files, the second merge triggers rebase and conflict resolution.
 
-## Integración con la rama base (`finish_task(merge)`)
+### Base-branch integration (`finish_task(merge)`)
 
-`finish_task(task_id, "merge", auto_resolve_conflicts=True)` (solo tareas `approved`, con tu repo limpio y en la rama base):
+`finish_task(task_id, "merge", auto_resolve_conflicts=True)` requires status `approved` plus a clean repository checked out on the task's base branch:
 
-1. **Rama base sin cambios** desde que se creó el worktree → squash merge directo.
-2. **Rama base avanzó** → el historial de la tarea se aplana en 1 commit sobre su `merge-base` y se hace `git rebase <rama base>` en el worktree:
-   - **Rebase limpio** → se re-ejecutan los ACs `command` sobre el resultado integrado. Si pasan, squash merge; si fallan, la tarea pasa a `checks_failed` con la rama ya rebasada (`submit_review(revise)` para que Gemini lo arregle) y tu rama no se toca.
-   - **Conflictos** → ronda especial de `agy` en el worktree (prompt `prompts/resolve.md`) con los archivos en conflicto: resolver los marcadores `<<<<<<<`/`=======`/`>>>>>>>` conservando ambas intenciones, `git add`, `git rebase --continue` (sin editor: `GIT_EDITOR=true`) y volver a pasar los ACs `command`. Si Gemini resuelve los marcadores pero no continúa el rebase, el servidor hace el `git add` + `--continue` por él. Máximo **2 intentos**: el segundo recibe el motivo del fallo del primero (marcadores restantes, salida de los ACs fallidos) y usa `fallback_model` si la tarea lo tiene. Logs: `runs/<task_id>/merge-r<ronda>-a<intento>.log`.
-   - **Si tras 2 intentos quedan conflictos o fallan los ACs** (o `auto_resolve_conflicts=False`, o el conflicto está en una ruta protegida) → `git rebase --abort`, el worktree vuelve **exactamente** a su estado previo al merge (mismo `HEAD` e historial, sin archivos nuevos, ACs con su resultado anterior), la tarea queda en `conflict` y el reporte lista los archivos en conflicto y el motivo. Decides tú: `submit_review(revise)` (el servidor inicia el merge con la rama base para que Gemini lo resuelva con tu feedback), `finish_task(keep)` para resolverlo a mano o `discard`.
-3. **Rutas protegidas y `seed_files`**: nunca se delegan. Un conflicto en una ruta protegida aborta sin llamar a Gemini. Durante la resolución, se fotografía el estado de las rutas protegidas al detenerse el rebase y cualquier cambio de Gemini sobre ellas (editar, borrar o crear archivos) se revierte antes de continuar; el reporte lo indica.
-4. Si la rama base vuelve a avanzar mientras Gemini resuelve, responde `merge_blocked`: llama `finish_task(merge)` de nuevo.
+1. **Base branch unchanged** since task creation -> direct squash merge.
+2. **Base branch advanced** -> squashes task history onto its `merge-base` and runs `git rebase <base_branch>` inside the worktree:
+   - **Clean rebase**: re-runs all `command` ACs on the rebased result. If they pass, proceeds to squash merge; if any fail, transitions to `checks_failed` on the rebased branch (call `submit_review(revise)`) without touching the base branch.
+   - **Conflicts**: launches a dedicated `agy` resolution round ([src/claude_gemini_mcp/prompts/resolve.md](src/claude_gemini_mcp/prompts/resolve.md)) with `GIT_EDITOR=true` to clear conflict markers, continue the rebase, and re-pass `command` ACs (up to **2 attempts**; attempt 2 receives attempt 1's failure details and uses `fallback_model` if configured; logs saved to `runs/<task_id>/merge-r<round>-a<attempt>.log`).
+   - **Unresolved after 2 attempts** (or `auto_resolve_conflicts=False`, or conflict on a protected path): runs `git rebase --abort`, restores the worktree to its exact pre-merge `HEAD`, files, and AC state, sets status to `conflict`, and lists the conflicted files so the architect can choose `submit_review(revise)`, `finish_task(keep)`, or `finish_task(discard)`.
+3. **Protected paths and `seed_files`**: conflicts on protected paths abort immediately without calling Gemini; during resolution, protected files are snapshotted and any edit, deletion, or creation by Gemini is reverted before continuing.
+4. If the base branch moves again while Gemini is resolving, `finish_task` returns `merge_blocked` without modifying the base branch.
 
-## Reanudar tareas (`retry_task`)
+### Resuming tasks (`retry_task`)
 
-`retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` continúa una tarea existente reutilizando su worktree y rama `gemini/T-000N` (conservando commits, `outer_round`, historial y logs previos sin sobrescribir números de iteración).
+`retry_task(task_id, extra_instructions?, reset_budget?, wait_seconds?)` resumes an existing task inside its worktree and `gemini/T-000N` branch, preserving prior commits, `outer_round`, history, and iteration logs:
 
-- **Cuándo usar `retry_task` en lugar de `create_task`:** cuando una ejecución se corta por timeout de `agy`, caída transitoria de red o cuota, cierre de sesión (`interrupted` o `running` con proceso dueño muerto), o tras `checks_failed` cuando hay trabajo parcial útil que conviene aprovechar.
-- **Cuándo NO usar `retry_task`:**
-  - Spec equivocada o cambio de enfoque → crea una nueva tarea con `create_task`.
-  - Quieres dar feedback de revisión sobre el resultado de la ronda → usa `submit_review(verdict="revise")`.
-  - Falló el entorno (`setup_error`) → corrige el comando y usa `create_task`.
-  - `agy` no está instalado o no tiene sesión iniciada → arregla el problema primero antes de reintentar.
-- **`extra_instructions`:** texto opcional que se añade (sin borrar el feedback anterior) al prompt en `.cgm/prompt.md`; además se agrega una sola vez una nota fija indicando a Gemini que revise y continúe el trabajo parcial existente sin empezar de cero.
-- **`reset_budget`:** por defecto `False`. Si la ronda actual agotó sus iteraciones internas, `reset_budget=True` otorga un presupuesto completo de `max_inner_iterations` adicionales en esa misma ronda (sin consumir `max_outer_rounds` y reiniciando la ventana de escalado de `fallback_model` respecto al nuevo punto de partida).
-- **Bloqueo por PID y reclamación atómica:** antes de relanzar, `retry_task` verifica que la tarea no siga activa en la sesión actual ni en otra sesión de Claude Code cuyo PID dueño esté vivo, y realiza un `UPDATE` condicional atómico en SQLite para evitar que dos sesiones relancen la misma tarea a la vez.
+- **Use `retry_task`** after an `agy` timeout (`agent_error`), transient network/quota failure, closed session (`interrupted` or `running` with a dead owner PID), or `checks_failed` when partial work is worth keeping.
+- **Do not use `retry_task`** when the spec needs to change (use `create_task`), when giving review feedback (use `submit_review(verdict="revise")`), after `setup_error` (fix `setup_command` and recreate), or when `agy` is missing/logged out.
+- **`extra_instructions`** appends guidance to existing feedback along with a one-time resume note telling Gemini to build on existing work rather than starting over.
+- **`reset_budget=True`** grants a fresh `max_inner_iterations` budget in the same outer round without consuming `max_outer_rounds` and resets the `fallback_model` escalation window relative to the new offset.
+- **Cross-session safety**: verifies no live owner PID is running the task and performs an atomic conditional `UPDATE` (`store.claim`) in SQLite to prevent concurrent relaunches.
 
-## Recursos MCP
+### Model routing
 
-Además de las herramientas acotadas (`get_diff` y `get_log` mantienen sus límites de líneas y caracteres para no saturar el contexto), el servidor expone recursos de lectura completa:
+On each inner iteration, the worker model resolves in this priority order:
 
-| URI | MIME | Contenido |
-|---|---|---|
-| `cgm://config` | `application/toml` | Texto literal del archivo `config.toml` activo, leído del disco en cada consulta (si no existe, devuelve un comentario TOML indicándolo). **Aviso de seguridad:** este recurso devuelve el archivo tal cual, así que **no guardes secretos, tokens ni credenciales en `config.toml`**. |
-| `cgm://tasks/{task_id}/log` | `text/plain` | Todos los logs `r<R>-i<I>.log` de la tarea en orden numérico, sin truncar, separados por encabezados `===== ronda R · iter I =====`. Funciona también con tareas cerradas. |
-| `cgm://tasks/{task_id}/diff` | `text/plain` | Diff completo sin truncar desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró) hasta `HEAD`, sin cambios ajenos de la rama base. Los binarios multimedia (salvo `.svg`) se resumen como `[binario multimedia] <ruta> (añadido\|modificado\|eliminado, <antes> → <después>)` sin volcar su contenido. Antes de eliminar el worktree en `finish_task` (`merge`, `keep` o `discard`), se guarda una instantánea en `runs/<task_id>/final.diff` (en `merge`, antes del rebase), que el recurso sirve automáticamente cuando la tarea ya está cerrada. |
-| `cgm://tasks/{task_id}/artifacts` | `text/plain` | Lista completa sin truncar de artefactos multimedia añadidos o modificados en la tarea (mismo formato que `list_artifacts`: ruta relativa, tamaño, dimensiones `WxH` si se conocen y ruta absoluta en el worktree). Disponible mientras exista el worktree; los archivos ignorados por git no se commitean ni se listan. |
+1. Task `fallback_model` (when triggered in the current round)
+2. Task `model`
+3. `model` in `config.toml`
+4. `agy` default model
 
-## Flujo multimedia (ejemplo breve)
+`fallback_model` activates from iteration 3 onward within a round (or `iteration_offset + 3` after `reset_budget=True`) if the first two iterations both completed cleanly in `agy` (`agent_ok=True`) but failed `command` ACs. Interrupted or `agent_error` iterations do not count, and every new outer round after `revise` returns to the normal model. Requires `max_inner_iterations >= 3` (`create_task` warns otherwise). Check available IDs with `agy models`.
 
-Para tareas que generen o transformen imágenes, video o audio (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.mp4`, `.webm`, `.mp3`, `.wav`, `.ogg`):
+### Multimedia workflow
 
-1. **Crea la tarea** con `setup_command` (p. ej. `.venv` con `pillow`) y ACs `command` que validen formato/resolución/duración (`Pillow` o `ffprobe`), más un AC `review` para la inspección visual.
-2. **Revisa el reporte compacto**: incluye la sección `Artefactos multimedia:` con tamaño, dimensiones y ruta absoluta (o llama `list_artifacts(task_id)` si se acotó). `get_diff` nunca vuelca binarios multimedia salvo `.svg`.
-3. **Inspecciona antes de cerrar**: Claude abre las imágenes directamente con `Read` usando su ruta absoluta (para video/audio revisa hojas de contacto o espectrogramas en PNG). Después aprueba con `submit_review(approve)` y cierra con `finish_task(merge)`.
+For tasks producing or editing images, video, or audio (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.mp4`, `.webm`, `.mp3`, `.wav`, `.ogg`):
 
-## Métricas
+1. Configure `setup_command` (e.g., a `.venv` with `Pillow`) and `command` ACs validating format, dimensions, or duration (`Pillow`/`ffprobe`), plus a `review` AC for visual checks.
+2. Inspect the compact report's multimedia artifacts section (or call `list_artifacts` for the full list with sizes, `WxH` dimensions, and absolute paths). `get_diff` never dumps binary media bytes (`.svg` remains text-diffed).
+3. Open images directly with Claude's file reader via their absolute worktree paths (or PNG contact sheets / spectrograms for video and audio), then approve and merge.
 
-Cada iteración (`IterationRecord`) y cada tarea (`Task.metrics`) persisten métricas de ejecución en el estado SQLite:
+### Metrics
 
-- **Por iteración (`IterationRecord`):**
-  - `started_at` / `finished_at`: marcas temporales ISO-8601 en UTC (inicio antes de lanzar `agy` y fin tras los checks o el fallo del agente).
-  - `duration_s`: duración de la iteración medida con reloj monotónico (segundos, redondeado a 3 decimales).
-  - `files_changed_count`, `lines_added`, `lines_deleted`: cambios introducidos por esa iteración respecto a su commit previo (tras revertir archivos protegidos). Los archivos binarios cuentan como 1 archivo con `+0 −0`. Las iteraciones fallidas (`agent_ok=False`) también registran su duración y los cambios del commit incompleto. En una iteración que resuelve un conflicto de merge con la rama base, su propio registro sí contabiliza los cambios traídos al integrar la rama base.
-- **Por tarea (`Task.metrics`):**
-  - `started_at`: inicio de la primera iteración registrada.
-  - `finished_at`: fin de la última iteración registrada.
-  - `duration_s`: **tiempo de trabajo efectivo**, calculado como la suma de `duration_s` de todas las iteraciones (no incluye el tiempo de espera de revisión entre rondas).
-  - `iterations_used`: número total de iteraciones registradas en `history`.
-  - `rounds_used`: número de rondas distintas presentes en `history`.
-  - `files_changed_count`, `lines_added`, `lines_deleted`: **diff neto acumulado** de la tarea desde la base neta (`work_base`/`base_commit`, o el `merge-base` con la rama base si ya se integró para excluir cambios ajenos) hasta `HEAD` (no la suma de las iteraciones individuales).
+Every iteration (`IterationRecord`) and task (`Task.metrics`) stores execution telemetry in SQLite:
 
-El reporte compacto incluye siempre una línea final de métricas (`Métricas: <n> iter · <n> rondas · <dur>s · <n> archivos (+A −D)`, o `Métricas: sin iteraciones`) respetando `report_max_chars`, y `list_tasks` muestra una versión resumida por tarea.
+- **Per iteration**: UTC ISO-8601 `started_at` / `finished_at`, monotonic `duration_s`, and `files_changed_count`, `lines_added`, `lines_deleted` relative to the previous commit (after reverting protected paths; binaries count as 1 file with `+0 -0`; failed iterations also record duration and incomplete-commit stats).
+- **Per task**: `started_at` (first iteration), `finished_at` (last iteration), `duration_s` (**effective working time** summed across iterations, excluding human/architect review wait), `iterations_used`, `rounds_used`, and net cumulative `files_changed_count`, `lines_added`, `lines_deleted` from the task's net base to `HEAD`.
 
-## Configuración (`~/.claude-gemini-mcp/config.toml`)
+Compact reports always retain the final metrics summary line within `report_max_chars`, and `list_tasks` prints a condensed version per task.
 
-Ver [config.example.toml](config.example.toml). Claves: `agy_path`, `agy_args` (placeholders `{prompt_file}`, `{model}`), `model` (por defecto si la tarea no indica otro), `agy_timeout_s`, `ac_shell`, `bash_path`, `report_max_chars`, `prompt_template`, `link_dirs`. Variables de entorno: `CGM_DATA_DIR`, `CGM_CONFIG`.
+## Configuration
 
-El prompt completo para Gemini se escribe en `<worktree>/.cgm/prompt.md` y `agy` recibe una instrucción corta que apunta a ese archivo (evita el límite de longitud de línea de comandos de Windows). Plantilla editable: [src/claude_gemini_mcp/prompts/worker.md](src/claude_gemini_mcp/prompts/worker.md).
+Copy [config.example.toml](config.example.toml) to `~/.claude-gemini-mcp/config.toml` (all keys optional):
 
-**Timeouts de Claude Code:** `run_task` espera hasta 540 s por defecto. Si tu Claude Code corta antes las llamadas MCP, baja `wait_seconds` o sube `MCP_TOOL_TIMEOUT`.
+| Key | Default | Description |
+| --- | --- | --- |
+| `agy_path` | `"agy"` | Path to the Antigravity CLI executable |
+| `agy_args` | `["-p", "Lee y ejecuta las instrucciones de .cgm/prompt.md. Trabaja solo en este directorio."]` | Arguments passed to `agy`; supports `{prompt_file}` and `{model}` placeholders |
+| `model` | `None` (`agy` default) | Default model ID (prepends `--model <model>` unless `{model}` appears in `agy_args`) |
+| `agy_timeout_s` | `1200` | Per-invocation timeout for `agy` in seconds |
+| `ac_shell` | `"bash"` | Default shell for `command` ACs and `setup_command` (`bash`, `powershell`, or `cmd`) |
+| `bash_path` | auto-detected | Explicit path to `bash.exe` (Git Bash on Windows) or `/bin/bash` |
+| `report_max_chars` | `3000` | Character cap for compact reports returned to Claude |
+| `prompt_template` | bundled template | Custom `string.Template` file overriding [src/claude_gemini_mcp/prompts/worker.md](src/claude_gemini_mcp/prompts/worker.md) |
+| `link_dirs` | `[]` | Global untracked base-repo directories to link into every worktree (overridable per task; `[]` disables) |
 
-### Elección de modelo
+### Environment variables
 
-En cada iteración se resuelve el modelo con esta prioridad:
+| Variable | Default | Description |
+| --- | --- | --- |
+| `CGM_DATA_DIR` | `~/.claude-gemini-mcp` | Root directory for `state.db`, `runs/`, `worktrees/`, and default `config.toml` |
+| `CGM_CONFIG` | `<CGM_DATA_DIR>/config.toml` | Override path to the TOML configuration file |
 
-1. `fallback_model` de la tarea (si se activa en la ronda actual)
-2. `model` de la tarea
-3. `model` en `config.toml`
-4. Modelo predeterminado de `agy`
+- **Prompt file**: full worker prompts are written to `<worktree>/.cgm/prompt.md` (with a self-ignoring `.cgm/.gitignore`) so `agy` only receives a short pointer instruction, avoiding Windows command-line length limits.
+- **Claude Code timeouts**: `run_task` waits up to `540` s by default. If your Claude Code client times out MCP tool calls sooner, pass a lower `wait_seconds` or raise `MCP_TOOL_TIMEOUT`.
 
-`fallback_model` se activa a partir de la iteración 3 de una ronda (`i >= 3`, y se mantiene en la 4+) si las iteraciones 1 y 2 de esa misma ronda terminaron bien en el agente (`agent_ok=True`) pero fallaron criterios `command`. Las iteraciones interrumpidas o con `agent_error` no cuentan como fallo de AC, y cada ronda nueva tras `revise` vuelve al modelo normal. Para que `fallback_model` pueda entrar hace falta `max_inner_iterations >= 3` (si es menor, `create_task` devuelve un aviso). Consulta los IDs disponibles con `agy models`.
+## Guarantees and security
 
-## Garantías
+### Guarantees
 
-- Tu rama y tu árbol de trabajo no se tocan hasta `finish_task(merge)`, que exige árbol limpio y estar en la rama base. El rebase y la resolución de conflictos ocurren solo en el worktree de la tarea; si fallan, se deshacen.
-- Solo los checks deterministas marcan ACs `command` como pass; solo Claude aprueba.
-- Archivos protegidos (y `seed_files`) modificados por Gemini se revierten y se reportan.
-- `copy_untracked` (p. ej. `.env`) y lo que cree `setup_command` nunca se commitean.
-- Presupuestos: 3 iteraciones internas × 3 rondas por defecto.
-- Varias sesiones de Claude Code pueden compartir el estado: cada tarea en curso registra el PID de su sesión, y las demás no la interrumpen ni la relanzan. Los IDs se reservan de forma atómica.
-- En Windows, `agy` y los checks corren dentro de Job Objects anidados: si el servidor muere (aunque sea forzado), sus procesos hijos mueren con él; cancelar una tarea mata solo su árbol de procesos (huérfanos incluidos), no el de otras tareas en paralelo.
+- The base branch and working tree are untouched until `finish_task(merge)`, which requires a clean checkout on the base branch; rebase and conflict resolution happen strictly inside the worktree and roll back on failure.
+- Only deterministic exit-code-0 checks mark `command` ACs as `pass`; only Claude can approve a task.
+- Protected paths and `seed_files` modified by Gemini are automatically reverted and reported.
+- Files from `copy_untracked` (e.g. `.env`), `link_dirs`, and untracked outputs of `setup_command` are never committed.
+- Default budgets are bounded at 3 inner iterations x 3 outer rounds.
+- Multiple Claude Code sessions safely share `state.db`: task IDs are reserved atomically, active runs record their owner PID, and other sessions will not interrupt or relaunch them.
 
-## Seguridad
+### Security
 
-`agy` ejecuta comandos en tu máquina con tus permisos. El worktree aísla el **código**, no el **sistema**. Usa el modo de permisos de `agy` más restrictivo que te funcione (p. ej. `--mode auto` con sandbox, vía `agy_args`). Las transcripciones quedan locales en `~/.claude-gemini-mcp/runs/`.
+- `agy` executes commands on your machine with your user privileges; the Git worktree isolates **code**, not the **OS**. Configure the most restrictive `agy` permission flags that fit your workflow (for example `--sandbox` or `--mode auto` via `agy_args`). Raw transcripts stay local under `~/.claude-gemini-mcp/runs/`.
+- **`link_dirs` caveat**: linked directories point directly to the base repository. Closing a task removes only the junction/symlink, never the target, but any write performed by Gemini or `setup_command` inside a linked directory **mutates the base repository**. Avoid mutable caches, do not combine `link_dirs` with `npm install` or `pip install` in `setup_command`, and avoid linking an editable `.venv` (`pip install -e .`), which would import the base repo instead of the worktree.
 
-**`link_dirs`:** los directorios enlazados (junction en Windows, symlink en Linux/macOS) apuntan directamente al directorio real del repo base; al cerrar la tarea solo se elimina el enlace, nunca el original. Sin embargo, cualquier escritura que haga el agente o `setup_command` dentro de un enlace **modifica el directorio real del repo base**: no uses `link_dirs` para cachés mutables ni lo combines con `npm install` o `pip install` en `setup_command`. Además, si enlazas una `.venv` con instalación editable (`pip install -e .`), Python importará el código del repo base y no el del worktree.
+## Testing
 
-## Desarrollo
+Install dev dependencies and run the test suite with `pytest`:
+
+```bash
+# Linux / macOS
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest -q
+```
 
 ```powershell
+# Windows (PowerShell)
+.\.venv\Scripts\python -m pip install -e ".[dev]"
 .\.venv\Scripts\python -m pytest -q
 ```
 
-Las pruebas usan un `agy` falso ([tests/fake_agy.py](tests/fake_agy.py)); no gastan cuota.
+The test suite uses a simulated `agy` runner ([tests/fake_agy.py](tests/fake_agy.py)) so it consumes zero quota. It covers models, configuration, SQLite persistence, Git worktrees, process management, acceptance checks, inner loop, protected paths, model routing, `link_dirs`, `retry_task`, parallel waits, rebase/conflict merging, multimedia artifacts, metrics, MCP resources, and an end-to-end test over the real stdio transport ([tests/test_stdio.py](tests/test_stdio.py)).
 
-## Estado verificado
+**Verified real run** (2026-11-30, Windows 11, `agy` 1.5.20, Google AI Pro account, default `-p` flags): a *fizzbuzz* task with a seeded acceptance test and a `review` AC was implemented by Gemini in 1 iteration (~110 s), passed `AC-1`, returned a 460-character report, and squash-merged cleanly into `main` with worktree and branch cleanup. With `agy` 1.5.20, the default `-p` argument runs edits and commands non-interactively; add `"--sandbox"` to `agy_args` for stricter isolation.
 
-- Suite automatizada con `agy` simulado: verde (incluye una prueba sobre el transporte stdio real).
-- Prueba real (2026-11-30, Windows 11, `agy` 1.5.20, cuenta AI Pro, flags por defecto): tarea *fizzbuzz* con un test de aceptación sembrado y un AC de revisión. Gemini implementó en 1 iteración (~110 s), AC-1 pasó, reporte de 460 caracteres, `approve` + `merge` produjo un único commit squash en `main` y limpió worktree y rama.
-- Con `agy` 1.5.20 los argumentos por defecto (`-p "<instrucción>"`) bastan: en modo print `agy` edita archivos y ejecuta comandos sin pedir confirmación. Para más aislamiento puedes añadir `"--sandbox"` a `agy_args`.
+## Project structure
+
+```text
+claude-gemini-mcp/
+├── src/claude_gemini_mcp/
+│   ├── __main__.py        module entry point (`python -m claude_gemini_mcp`)
+│   ├── server.py          FastMCP stdio server (12 tools, 4 cgm:// resources)
+│   ├── orchestrator.py    task lifecycle, parallel waits, rebase/merge coordination
+│   ├── loop.py            inner worker/check loop, model escalation, protected-path revert
+│   ├── worker.py          prompt rendering, agy invocation, JSON self-report parser
+│   ├── checks.py          shell runner and command AC evaluation
+│   ├── git_ops.py         worktree, diff, rebase, squash merge, and exclude helpers
+│   ├── store.py           SQLite WAL persistence and atomic cross-session claiming
+│   ├── proc.py            timeouts, nested Windows Job Objects, POSIX process groups
+│   ├── report.py          size-capped compact report builder
+│   ├── artifacts.py       multimedia detection and stdlib header dimension parsing
+│   ├── links.py           NTFS junction and POSIX symlink helpers
+│   ├── config.py          TOML and environment settings loader
+│   ├── models.py          Pydantic v2 task, AC, status, and metric schemas
+│   └── prompts/           editable worker.md and conflict-resolution resolve.md templates
+├── skills/gemini-architect/
+│   └── SKILL.md           Claude Code architect workflow skill
+├── scripts/
+│   ├── install.ps1        Windows setup script (venv, package, skill, config)
+│   └── usage_stats.py     read-only SQLite aggregate usage report script
+├── tests/                 pytest suite with fake_agy.py harness and stdio transport test
+├── docs/                  architecture design spec and implementation plan
+├── config.example.toml    documented default configuration template
+└── pyproject.toml         package metadata and pytest configuration
+```
+
+## License
+
+[MIT](LICENSE) © 2026 Edgar Benedetto
