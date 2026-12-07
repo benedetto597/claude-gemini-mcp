@@ -21,6 +21,14 @@ DEFAULT_DB_PATH = Path.home() / ".claude-gemini-mcp" / "state.db"
 FINAL_STATUSES = ("merged", "approved", "kept", "discarded", "rejected")
 APPROVED_STATUSES = frozenset({"merged", "approved"})
 EVALUATED_AC_STATUSES = frozenset({"pass", "fail"})
+SUPPORTED_LANGS = ("es", "en")
+STATUS_LABELS_ES: dict[str, tuple[str, str]] = {
+    "merged": ("fusionada", "fusionadas"),
+    "approved": ("aprobada", "aprobadas"),
+    "kept": ("conservada", "conservadas"),
+    "discarded": ("descartada", "descartadas"),
+    "rejected": ("rechazada", "rechazadas"),
+}
 
 
 def _parse_iso(ts: Any) -> datetime | None:
@@ -140,12 +148,23 @@ def _format_duration(seconds: float) -> str:
     return f"{secs}s"
 
 
-def _format_status_counts(counts: Counter[str], total: int) -> str:
+def _status_label(status: str, count: int, lang: str) -> str:
+    if lang == "es":
+        forms = STATUS_LABELS_ES.get(status)
+        if forms is not None:
+            return forms[0] if count == 1 else forms[1]
+    return status
+
+
+def _format_status_counts(counts: Counter[str], total: int, lang: str = "es") -> str:
     if not counts or total == 0:
-        return "none"
+        return "ninguna" if lang == "es" else "none"
     ordered_keys = [s for s in FINAL_STATUSES if counts.get(s, 0) > 0]
     ordered_keys.extend(sorted(s for s in counts if s not in FINAL_STATUSES and counts[s] > 0))
-    parts = [f"{counts[k]} {k} ({100.0 * counts[k] / total:.1f}%)" for k in ordered_keys]
+    parts = [
+        f"{counts[k]} {_status_label(k, counts[k], lang)} ({100.0 * counts[k] / total:.1f}%)"
+        for k in ordered_keys
+    ]
     return ", ".join(parts)
 
 
@@ -231,35 +250,55 @@ def collect_stats(db_path: Path, *, include_in_progress: bool = False) -> dict[s
     }
 
 
-def _metric_rows(stats: dict[str, Any]) -> list[tuple[str, str]]:
+def _metric_rows(stats: dict[str, Any], lang: str = "es") -> list[tuple[str, str]]:
+    if lang not in SUPPORTED_LANGS:
+        raise ValueError(f"Unsupported language: {lang}")
+
+    is_es = lang == "es"
     total = stats["total_tasks"]
     first_date = stats["first_date"]
     last_date = stats["last_date"]
     if first_date and last_date:
-        date_span = first_date if first_date == last_date else f"{first_date} to {last_date}"
+        sep = "a" if is_es else "to"
+        date_span = first_date if first_date == last_date else f"{first_date} {sep} {last_date}"
         total_val = f"{total} ({date_span})"
     else:
         total_val = str(total)
 
-    tasks_label = "Total tasks" if stats["include_in_progress"] else "Finalized tasks"
-    status_label = "Status breakdown" if stats["include_in_progress"] else "Final status"
-    status_val = _format_status_counts(stats["status_counts"], total)
+    if is_es:
+        tasks_label = "Total de tareas" if stats["include_in_progress"] else "Tareas finalizadas"
+        status_label = "Desglose de estado" if stats["include_in_progress"] else "Estado final"
+    else:
+        tasks_label = "Total tasks" if stats["include_in_progress"] else "Finalized tasks"
+        status_label = "Status breakdown" if stats["include_in_progress"] else "Final status"
+    status_val = _format_status_counts(stats["status_counts"], total, lang=lang)
+
+    median_word = "mediana" if is_es else "median"
+    mean_word = "media" if is_es else "mean"
 
     if stats["approved_count"]:
         r1_val = f"{stats['round1_approved']}/{stats['approved_count']} ({stats['round1_share_pct']:.1f}%)"
-        rounds_val = f"{stats['median_outer_rounds']:.1f} median / {stats['mean_outer_rounds']:.2f} mean"
+        rounds_val = (
+            f"{stats['median_outer_rounds']:.1f} {median_word} / "
+            f"{stats['mean_outer_rounds']:.2f} {mean_word}"
+        )
     else:
         r1_val = "n/a"
         rounds_val = "n/a"
 
     if stats["median_inner_iterations"] is not None:
-        inner_val = f"{stats['median_inner_iterations']:.1f} median"
+        inner_val = f"{stats['median_inner_iterations']:.1f} {median_word}"
     else:
         inner_val = "n/a"
 
     if stats["median_wall_time_s"] is not None:
         n_timed = stats["wall_time_samples"]
-        wall_val = f"{_format_duration(stats['median_wall_time_s'])} median ({n_timed} tasks with timing metrics)"
+        if is_es:
+            timed_noun = "tarea" if n_timed == 1 else "tareas"
+            timed_note = f"{n_timed} {timed_noun} con métricas de tiempo"
+        else:
+            timed_note = f"{n_timed} tasks with timing metrics"
+        wall_val = f"{_format_duration(stats['median_wall_time_s'])} {median_word} ({timed_note})"
     else:
         wall_val = "n/a"
 
@@ -270,6 +309,18 @@ def _metric_rows(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ac_val = f"{eval_acs} ({cmd_pct:.1f}% command, {rev_pct:.1f}% review)"
     else:
         ac_val = "0"
+
+    if is_es:
+        return [
+            (tasks_label, total_val),
+            (status_label, status_val),
+            ("Aprobadas en la ronda 1", r1_val),
+            ("Rondas externas (aprobadas)", rounds_val),
+            ("Iteraciones internas por tarea", inner_val),
+            ("Tiempo por tarea", wall_val),
+            ("Criterios de aceptación evaluados", ac_val),
+            ("Repositorios distintos", str(stats["distinct_repos"])),
+        ]
 
     return [
         (tasks_label, total_val),
@@ -283,23 +334,40 @@ def _metric_rows(stats: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def format_plain(stats: dict[str, Any]) -> str:
-    rows = _metric_rows(stats)
+def format_plain(stats: dict[str, Any], lang: str = "es") -> str:
+    rows = _metric_rows(stats, lang=lang)
     width = max(len(label) for label, _ in rows)
     return "\n".join(f"{label:<{width}} : {value}" for label, value in rows)
 
 
-def format_markdown(stats: dict[str, Any], snapshot_date: str | None = None) -> str:
+def format_markdown(
+    stats: dict[str, Any],
+    snapshot_date: str | None = None,
+    lang: str = "es",
+) -> str:
+    if lang not in SUPPORTED_LANGS:
+        raise ValueError(f"Unsupported language: {lang}")
+
     today = snapshot_date or date.today().isoformat()
-    lines = [
-        "## Real usage",
-        "",
-        f"Snapshot generated on {today} with `python scripts/usage_stats.py --markdown`.",
-        "",
-        "| Metric | Value |",
-        "| --- | --- |",
-    ]
-    for label, value in _metric_rows(stats):
+    if lang == "es":
+        lines = [
+            "## Uso real",
+            "",
+            f"Instantánea generada el {today} con `python scripts/usage_stats.py --markdown`.",
+            "",
+            "| Métrica | Valor |",
+            "| --- | --- |",
+        ]
+    else:
+        lines = [
+            "## Real usage",
+            "",
+            f"Snapshot generated on {today} with `python scripts/usage_stats.py --markdown`.",
+            "",
+            "| Metric | Value |",
+            "| --- | --- |",
+        ]
+    for label, value in _metric_rows(stats, lang=lang):
         lines.append(f"| {label} | {value} |")
     return "\n".join(lines)
 
@@ -324,6 +392,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Include active/non-final tasks in the aggregates",
     )
+    parser.add_argument(
+        "--lang",
+        choices=SUPPORTED_LANGS,
+        default="es",
+        help="Output language for headings and labels (default: es)",
+    )
     args = parser.parse_args(argv)
 
     db_path = args.db.expanduser().resolve()
@@ -337,10 +411,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error reading database: {exc}", file=sys.stderr)
         return 1
 
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
     if args.markdown:
-        print(format_markdown(stats))
+        print(format_markdown(stats, lang=args.lang))
     else:
-        print(format_plain(stats))
+        print(format_plain(stats, lang=args.lang))
     return 0
 
 
