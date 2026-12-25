@@ -320,8 +320,9 @@ def diff(worktree: Path, base_commit: str, path: str | None, max_lines: int) -> 
 
 
 def untracked_paths(worktree: Path) -> list[str]:
-    out = _run(["status", "--porcelain", "--untracked-files=normal"], worktree).stdout
-    return [line[3:].strip().strip('"') for line in out.splitlines() if line.startswith("?? ")]
+    # -z: without it git quotes and escapes names with spaces, accents or quotes.
+    out = _run(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], worktree).stdout
+    return [entry[3:] for entry in out.split("\0") if entry.startswith("?? ")]
 
 
 def conflicted_files(worktree: Path) -> list[str]:

@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from claude_gemini_mcp import git_ops as g
@@ -141,6 +143,18 @@ def test_untracked_paths(wt):
     (wt / "venvdir" / "x").write_text("x", encoding="utf-8")
     (wt / "f.txt").write_text("f", encoding="utf-8")
     assert sorted(g.untracked_paths(wt)) == ["f.txt", "venvdir/"]
+
+
+def test_untracked_paths_are_the_real_names(wt):
+    names = ["con espacio.txt", "ñandú.txt", " empieza con espacio.txt"]
+    if os.name != "nt":  # not allowed in Windows file names
+        names += ['con "comillas".txt', "con\nsalto.txt"]
+    for name in names:
+        (wt / name).write_text("x", encoding="utf-8")
+    (wt / "año nuevo").mkdir()
+    (wt / "año nuevo" / "x").write_text("x", encoding="utf-8")
+    assert sorted(g.untracked_paths(wt)) == sorted([*names, "año nuevo/"])
+    assert g.commit_all(wt, "c", exclude=g.untracked_paths(wt)) is None
 
 
 def test_merge_keep_conflicts_lists_files(git_repo, wt):
