@@ -381,6 +381,8 @@ Install dev dependencies and run the test suite with `pytest`:
 
 The test suite uses a simulated `agy` runner ([tests/fake_agy.py](tests/fake_agy.py)) so it consumes zero quota. It covers models, configuration, SQLite persistence, Git worktrees, process management, acceptance checks, inner loop, protected paths, model routing, `link_dirs`, `retry_task`, parallel waits, rebase/conflict merging, multimedia artifacts, metrics, MCP resources, and an end-to-end test over the real stdio transport ([tests/test_stdio.py](tests/test_stdio.py)).
 
+GitHub Actions runs `pytest -m "not slow"` on Windows with Python 3.11 and 3.13. Tests marked `slow` chain many Git and shell processes; run the whole suite locally before merging. Test files are independent, so several `pytest` processes can each take some of them at the same time.
+
 **Verified real run** (2026-11-30, Windows 11, `agy` 1.5.20, Google AI Pro account, default `-p` flags): a *fizzbuzz* task with a seeded acceptance test and a `review` AC was implemented by Gemini in 1 iteration (~110 s), passed `AC-1`, returned a 460-character report, and squash-merged cleanly into `main` with worktree and branch cleanup. With `agy` 1.5.20, the default `-p` argument runs edits and commands non-interactively; add `"--sandbox"` to `agy_args` for stricter isolation.
 
 ## Project structure

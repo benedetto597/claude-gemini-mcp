@@ -23,15 +23,15 @@ The SDK was more than half of it, and the server only needs a small part of the 
 
 | Launcher + Python, private memory | Before | After |
 | --- | --- | --- |
-| Session that never uses the tools | 47–48 MB | 9.6–9.7 MB |
+| Session that never uses the tools | 47–48 MB | 9.6–9.8 MB |
 | Session after its first call | 47–48 MB | 22–23 MB |
-| Start | 3.1–3.4 s | 0.23–0.25 s |
+| Start | 3.1–3.4 s | 0.16–0.25 s |
 
-Measured on Windows 11 with an empty state directory, two runs each. The first call takes about 0.8 s because it loads the rest.
+Measured on Windows 11 with an empty state directory, two runs before and four after. The first call takes 0.5–0.9 s because it loads the rest. With a copy of a real database of 206 tasks, one run each: 49.5 → 10.0 MB idle and 52.6 → 26.8 MB after the first call.
 
 ## Alternatives not taken
 
-**One copy shared by every session.** Each session would still need its own stdio process to forward messages, about 8.6 MB, plus one server of about 20 MB. For ten sessions that is an estimate of 106 MB, against about 97 MB for ten idle light copies. It would save memory only when most sessions are delegating at once, and it adds a single point of failure: if that copy stops, the running tasks of every session stop with it. This was calculated from measured parts; no prototype was built.
+**One copy shared by every session.** Each session would still need its own stdio process to forward messages, about 8.6 MB, plus one server of about 20 MB. For ten sessions that is an estimate of 106 MB, against about 98 MB for ten idle light copies. It would save memory only when most sessions are delegating at once, and it adds a single point of failure: if that copy stops, the running tasks of every session stop with it. This was calculated from measured parts; no prototype was built.
 
 **Rewriting in Rust.** The rule is to rewrite only for a measured problem that cheaper changes do not solve. An idle copy is now under 10 MB, of which bare Python is about 6 MB. Reconsider it if idle copies become a problem again.
 
