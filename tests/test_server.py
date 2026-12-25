@@ -1,9 +1,8 @@
 import anyio
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from claude_gemini_mcp.orchestrator import Orchestrator
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
+from mcp_client import connect
 
 EXPECTED = {
     "create_task", "run_task", "retry_task", "wait_task",
@@ -18,10 +17,9 @@ def _text(result) -> str:
 
 def _with_client(settings, fn):
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def main():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return await fn(client)
 
     try:

@@ -4,15 +4,14 @@ from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from claude_gemini_mcp import git_ops, links
 from claude_gemini_mcp.config import load_settings
 from claude_gemini_mcp.models import Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import git
+from mcp_client import connect
 
 TRUE_ACS = [{"id": "AC-1", "description": "ok", "type": "command", "command": "true"}]
 
@@ -280,10 +279,9 @@ def test_server_create_task_accepts_link_dirs(fake_agy, git_repo):
     (git_repo / "deps").mkdir()
     (git_repo / "deps" / "ok.txt").write_text("OK", encoding="utf-8")
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             res = await client.call_tool("create_task", {
                 "repo_path": str(git_repo), "title": "t", "spec": "s",
                 "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "review"}],

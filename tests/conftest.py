@@ -1,9 +1,15 @@
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from claude_gemini_mcp.config import Settings
+
+# Server subprocesses must import this checkout too (pytest's `pythonpath` only covers this process),
+# even when the venv has an editable install pointing at another worktree.
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (_SRC, os.environ.get("PYTHONPATH")) if p)
 
 
 @pytest.fixture

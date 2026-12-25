@@ -8,7 +8,6 @@ from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
 from claude_gemini_mcp.config import DEFAULT_AGY_ARGS
@@ -16,10 +15,10 @@ from claude_gemini_mcp.loop import resolve_model
 from claude_gemini_mcp.models import AcceptanceCriterion, IterationRecord, Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
 from claude_gemini_mcp.report import build_report
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from claude_gemini_mcp.worker import build_agy_argv
 from conftest import FAKE_AGY, fake_argv
+from mcp_client import connect
 
 
 def ac_cmd(i: int, command: str) -> dict:
@@ -357,10 +356,9 @@ def test_legacy_task_in_sqlite_without_model_fields_loads_cleanly(tmp_path):
 def test_mcp_create_task_accepts_model_and_fallback_model(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     set_calls([{"writes": {"out.txt": "ok"}}])
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
             props = tools["create_task"].inputSchema["properties"]
             assert "model" in props and "fallback_model" in props

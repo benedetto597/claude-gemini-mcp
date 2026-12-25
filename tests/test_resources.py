@@ -11,15 +11,14 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import McpError
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import AnyUrl
 
 from claude_gemini_mcp import git_ops as g
 from claude_gemini_mcp.config import load_settings
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import FAKE_AGY, git
+from mcp_client import connect
 
 
 def _tool_text(res) -> str:
@@ -54,10 +53,9 @@ def test_config_resource_missing_file_returns_toml_comment(tmp_path, monkeypatch
     monkeypatch.delenv("CGM_CONFIG", raising=False)
     s = load_settings()
     orch = Orchestrator(s, TaskStore(s.db_path))
-    server = build_server(orch)
 
     async def fn():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return await client.read_resource(AnyUrl("cgm://config"))
 
     try:
@@ -308,10 +306,9 @@ def test_read_config_and_log_preserve_crlf_literally(tmp_path, monkeypatch, git_
     monkeypatch.delenv("CGM_CONFIG", raising=False)
     s = load_settings()
     orch = Orchestrator(s, TaskStore(s.db_path))
-    server = build_server(orch)
 
     async def read_cfg_mcp():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return _res_text(await client.read_resource(AnyUrl("cgm://config")))
 
     try:
