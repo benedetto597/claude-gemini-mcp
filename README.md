@@ -1,7 +1,7 @@
 # claude-gemini-mcp
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![MCP](https://img.shields.io/badge/MCP-FastMCP-informational)
+![MCP](https://img.shields.io/badge/MCP-stdio%20JSON--RPC-informational)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A local MCP server where **Claude Code acts as the architect** (designs, defines acceptance criteria, reviews, approves) and **Gemini acts as the worker** (implements) via **Antigravity CLI (`agy`)** on a Google AI Pro license. Every task runs inside an isolated Git worktree with an autonomous implement-commit-verify loop that saves Claude quota without giving up quality control.
@@ -135,7 +135,8 @@ stateDiagram-v2
 
 | Module | Responsibility |
 | --- | --- |
-| `server.py` | FastMCP stdio server exposing the 12 MCP tools and 4 `cgm://` resources via `anyio.to_thread` |
+| `server.py` | Standard-library stdio JSON-RPC server with lazy backend loading, serving `manifest.json` and dispatching tool/resource calls on daemon threads |
+| `api.py` | Pydantic argument schemas, tool/resource registry, input validation, and `manifest.json` generator |
 | `orchestrator.py` | Task lifecycle (`create`, `run`, `retry`, `wait*`, `submit_review`, `finish_task`), per-repo locking, rebase/conflict integration |
 | `loop.py` | Inner worker/check loop, model escalation (`resolve_model`), protected-path reversion, and task/iteration metric updates |
 | `worker.py` | Prompt rendering (`prompts/worker.md`, `prompts/resolve.md`), `agy` argv construction, execution, and JSON self-report parsing |
@@ -153,7 +154,7 @@ stateDiagram-v2
 | Layer | Technology |
 | --- | --- |
 | Language | Python >= 3.11 |
-| MCP server | `mcp` (FastMCP over stdio), `anyio` |
+| MCP server | Standard library (newline-delimited JSON-RPC 2.0 over stdio + `manifest.json`) |
 | Validation & models | Pydantic v2 |
 | Worker agent | Antigravity CLI (`agy`) |
 | Isolation & VCS | Git worktrees, branches, rebase, squash merge |
@@ -391,7 +392,9 @@ GitHub Actions runs `pytest -m "not slow"` on Windows with Python 3.11 and 3.13.
 claude-gemini-mcp/
 ├── src/claude_gemini_mcp/
 │   ├── __main__.py        module entry point (`python -m claude_gemini_mcp`)
-│   ├── server.py          FastMCP stdio server (12 tools, 4 cgm:// resources)
+│   ├── server.py          stdlib stdio JSON-RPC server with lazy backend loading
+│   ├── api.py             Pydantic tool schemas, dispatch registry, and manifest builder
+│   ├── manifest.json      pre-generated MCP tool and resource manifest
 │   ├── orchestrator.py    task lifecycle, parallel waits, rebase/merge coordination
 │   ├── loop.py            inner worker/check loop, model escalation, protected-path revert
 │   ├── worker.py          prompt rendering, agy invocation, JSON self-report parser

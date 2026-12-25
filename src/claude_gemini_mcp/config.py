@@ -6,8 +6,10 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from .models import ShellName
+if TYPE_CHECKING:
+    from .models import ShellName
 
 DEFAULT_AGY_ARGS = [
     "-p",

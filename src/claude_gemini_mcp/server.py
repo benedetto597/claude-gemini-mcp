@@ -1,195 +1,262 @@
-"""FastMCP stdio server exposing the orchestrator to Claude Code."""
+"""Standard-library stdio JSON-RPC 2.0 MCP server with lazy backend loading."""
 from __future__ import annotations
 
-import atexit
-from functools import partial
-from typing import Callable, Literal
+import json
+import sys
+import threading
+from pathlib import Path
+from typing import Any, BinaryIO, Callable
 
-import anyio
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ResourceError as MCPResourceError
-from mcp.server.fastmcp.exceptions import ToolError as MCPToolError
-from pydantic import BaseModel, Field
+from . import __version__
 
-from .config import load_settings
-from .orchestrator import Orchestrator, ToolError
-from .store import TaskStore
-
-INSTRUCTIONS = (
-    "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: "
-    "write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task "
-    "(wait_task while running; retry_task to resume after timeout/error/interruption without losing the worktree) → "
-    "for independent tasks in parallel: run_task(id, wait_seconds=0) for each, then wait_any (review each as it "
-    "finishes) or wait_all → read the compact report → get_diff / list_artifacts only for files or multimedia you need → "
-    "submit_review (approve|revise|reject) → finish_task (ask the user before 'merge')."
-)
+SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+LATEST_VERSION = SUPPORTED_VERSIONS[-1]
 
 
-class ACSpec(BaseModel):
-    id: str = Field(description="AC-<n>, e.g. AC-1")
-    description: str
-    type: Literal["command", "review"] = Field(description="command: verified by exit code 0; review: judged by you")
-    command: str | None = Field(default=None, description="Shell command for type=command (Git Bash syntax by default)")
-    shell: Literal["bash", "powershell", "cmd"] | None = None
-    timeout_s: int = 300
+class UnknownToolError(Exception):
+    """Raised when a client invokes a tool name not in the registry."""
 
 
-class FeedbackItem(BaseModel):
-    ac_id: str | None = Field(default=None, description="AC this comment refers to (optional)")
-    comment: str
+class Backend:
+    """Lazy orchestrator holder; heavy imports and disk I/O happen on first use."""
+
+    def __init__(self, orch: Any = None) -> None:
+        self._orch = orch
+        self._lock = threading.Lock()
+
+    def _get(self) -> Any:
+        if self._orch is not None:
+            return self._orch
+        with self._lock:
+            if self._orch is not None:
+                return self._orch
+            from .config import load_settings
+            from .orchestrator import Orchestrator
+            from .store import TaskStore
+
+            settings = load_settings()
+            for d in (settings.data_dir, settings.runs_dir, settings.worktrees_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            store = TaskStore(settings.db_path)
+            store.mark_interrupted()
+            self._orch = Orchestrator(settings, store)
+            return self._orch
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        from . import api
+
+        return api.call_tool(self._get(), name, arguments)
+
+    def read_resource(self, uri: str) -> tuple[str, str]:
+        from . import api
+
+        return api.read_resource(self._get(), uri)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            orch = self._orch
+        if orch is not None:
+            orch.shutdown()
 
 
-def build_server(orch: Orchestrator) -> FastMCP:
-    mcp = FastMCP("gemini-worker", instructions=INSTRUCTIONS)
+class _CallSlot:
+    __slots__ = ("cancelled",)
 
-    async def call(fn: Callable[[], str]) -> str:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+
+def _id_key(req_id: Any) -> tuple[type, Any] | None:
+    if isinstance(req_id, (str, int, float)) and not isinstance(req_id, bool):
+        return (type(req_id), req_id)
+    return None
+
+
+def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def _encode(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload, ensure_ascii=True) + "\n").encode("ascii")
+
+
+def _write_bytes(stdout: BinaryIO, data: bytes) -> None:
+    try:
+        stdout.write(data)
+        stdout.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _load_manifest() -> dict[str, Any]:
+    path = Path(__file__).with_name("manifest.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def serve(backend: Backend, stdin: BinaryIO, stdout: BinaryIO) -> None:
+    """Serve newline-delimited JSON-RPC 2.0 MCP requests until stdin hits EOF."""
+    manifest = _load_manifest()
+    write_lock = threading.Lock()
+    state_lock = threading.Lock()
+    inflight: dict[tuple[type, Any], list[_CallSlot]] = {}
+
+    def send(payload: dict[str, Any]) -> None:
+        data = _encode(payload)
+        with write_lock:
+            _write_bytes(stdout, data)
+
+    def dispatch_async(req_id: Any, work: Callable[[], dict[str, Any]]) -> None:
+        key = _id_key(req_id)
+        slot = _CallSlot()
+        # Register before returning to the read loop so a following cancellation sees the call.
+        if key is not None:
+            with state_lock:
+                inflight.setdefault(key, []).append(slot)
+
+        def runner() -> None:
+            data: bytes | None = None
+            try:
+                data = _encode(work())
+            finally:
+                # Strict lock order (write_lock -> state_lock) avoids deadlocks and write/cancel races.
+                with write_lock:
+                    with state_lock:
+                        if key is not None:
+                            slots = inflight.get(key)
+                            if slots is not None:
+                                try:
+                                    slots.remove(slot)
+                                except ValueError:
+                                    pass
+                                if not slots:
+                                    del inflight[key]
+                        cancelled = slot.cancelled
+                    if data is not None and not cancelled:
+                        _write_bytes(stdout, data)
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    while raw_line := stdin.readline():
+        if not raw_line.strip():
+            continue
         try:
-            return await anyio.to_thread.run_sync(fn)
-        except ToolError as exc:
-            raise MCPToolError(str(exc)) from None
+            msg = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            send(_error(None, -32700, "Parse error"))
+            continue
+        if not isinstance(msg, dict):
+            send(_error(None, -32600, "Invalid Request"))
+            continue
+        if "method" not in msg:
+            continue
 
-    async def call_resource(fn: Callable[[], str]) -> str:
-        try:
-            return await anyio.to_thread.run_sync(fn)
-        except ToolError as exc:
-            raise MCPResourceError(str(exc)) from None
+        method = msg["method"]
+        if "id" not in msg:
+            if method == "notifications/cancelled":
+                params = msg.get("params")
+                if isinstance(params, dict) and "requestId" in params:
+                    ckey = _id_key(params["requestId"])
+                    if ckey is not None:
+                        with state_lock:
+                            for slot in inflight.get(ckey, ()):
+                                slot.cancelled = True
+            continue
 
-    @mcp.tool()
-    async def create_task(
-        repo_path: str, title: str, spec: str, acceptance_criteria: list[ACSpec],
-        context_files: list[str] | None = None, protected_paths: list[str] | None = None,
-        seed_files: dict[str, str] | None = None, copy_untracked: list[str] | None = None,
-        setup_command: str | None = None, max_inner_iterations: int = 3, max_outer_rounds: int = 3,
-        model: str | None = None, fallback_model: str | None = None,
-        link_dirs: list[str] | None = None,
-    ) -> str:
-        """Create a Gemini task in an isolated git worktree/branch (gemini/<id>) from the repo's HEAD.
-        seed_files {path: content} are your acceptance tests: committed first and protected from Gemini.
-        copy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps).
-        model overrides config.toml's default for this task; fallback_model is used from iteration 3 onward
-        in a round if iterations 1 and 2 both failed command ACs (requires max_inner_iterations >= 3).
-        link_dirs links untracked base-repo directories (e.g. ['node_modules']) into the worktree via
-        junction/symlink without copying: None uses config.toml's link_dirs; a list (including []) overrides it.
-        Writes inside a linked dir modify the base repo (avoid mutable caches, npm/pip install in setup_command,
-        or editable .venv installs that point back to the base repo)."""
-        return await call(partial(
-            orch.create_task, repo_path, title, spec, [a.model_dump() for a in acceptance_criteria],
-            context_files, protected_paths, seed_files, copy_untracked, setup_command,
-            max_inner_iterations, max_outer_rounds, model, fallback_model, link_dirs))
+        req_id = msg["id"]
+        if not isinstance(method, str):
+            send(_error(req_id, -32600, "Invalid Request"))
+            continue
 
-    @mcp.tool()
-    async def run_task(task_id: str, wait_seconds: float = 540) -> str:
-        """Start the automatic inner loop (Gemini works → command checks → retry) and wait up to wait_seconds.
-        Returns the compact report, or 'running' (then call wait_task). wait_seconds=0 launches it in the
-        background and returns at once: use it to run several tasks in parallel, then wait_any / wait_all."""
-        return await call(partial(orch.run_task, task_id, wait_seconds))
+        raw_params = msg.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            send(_error(req_id, -32602, "Invalid params"))
+            continue
 
-    @mcp.tool()
-    async def retry_task(
-        task_id: str,
-        extra_instructions: str | None = None,
-        reset_budget: bool = False,
-        wait_seconds: float = 540,
-    ) -> str:
-        """Resume an interrupted, failed, or timed-out task in its existing worktree and branch
-        without losing previous commits or partial work. extra_instructions appends additional guidance
-        to feedback; reset_budget=True grants a fresh inner-iteration budget within the current round.
-        Refuses to run if the task is still active in this or another session."""
-        return await call(partial(orch.retry_task, task_id, extra_instructions, reset_budget, wait_seconds))
+        if method == "initialize":
+            asked = params.get("protocolVersion")
+            version = asked if asked in SUPPORTED_VERSIONS else LATEST_VERSION
+            send(_result(req_id, {
+                "protocolVersion": version,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                },
+                "serverInfo": {"name": "gemini-worker", "version": __version__},
+                "instructions": manifest["instructions"],
+            }))
+        elif method == "ping":
+            send(_result(req_id, {}))
+        elif method == "tools/list":
+            send(_result(req_id, {"tools": manifest["tools"]}))
+        elif method == "resources/list":
+            send(_result(req_id, {"resources": manifest["resources"]}))
+        elif method == "resources/templates/list":
+            send(_result(req_id, {"resourceTemplates": manifest["resourceTemplates"]}))
+        elif method == "tools/call":
+            name = params.get("name")
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+                send(_error(req_id, -32602, "Invalid params"))
+                continue
 
-    @mcp.tool()
-    async def wait_task(task_id: str, wait_seconds: float = 540) -> str:
-        """Keep waiting for a running task; returns the compact report when it stops."""
-        return await call(partial(orch.wait_task, task_id, wait_seconds))
+            def run_tool(n: str = name, a: dict[str, Any] = arguments, rid: Any = req_id) -> dict[str, Any]:
+                try:
+                    text = backend.call_tool(n, a)
+                except UnknownToolError:
+                    return _result(rid, {
+                        "content": [{"type": "text", "text": f"Unknown tool: {n}"}],
+                        "isError": True,
+                    })
+                except Exception as exc:
+                    return _result(rid, {
+                        "content": [{"type": "text", "text": f"Error executing tool {n}: {exc}"}],
+                        "isError": True,
+                    })
+                return _result(rid, {
+                    "content": [{"type": "text", "text": text}],
+                    "isError": False,
+                })
 
-    @mcp.tool()
-    async def wait_any(task_ids: list[str], wait_seconds: float = 540) -> str:
-        """Block until at least one of task_ids stops running (checks_passed, checks_failed, agent_error
-        — includes timeouts —, interrupted, ...) or wait_seconds elapse. Returns the compact report of every
-        task already stopped plus one status line per task still running. Pass only tasks you have not
-        reviewed yet."""
-        return await call(partial(orch.wait_any, task_ids, wait_seconds))
+            dispatch_async(req_id, run_tool)
+        elif method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str) or not uri:
+                send(_error(req_id, -32602, "Invalid params"))
+                continue
 
-    @mcp.tool()
-    async def wait_all(task_ids: list[str], wait_seconds: float = 540) -> str:
-        """Block until every task in task_ids stops running or wait_seconds elapse. Returns one status line
-        per task; when all stopped, also each compact report (consolidated summary)."""
-        return await call(partial(orch.wait_all, task_ids, wait_seconds))
+            def run_resource(u: str = uri, rid: Any = req_id) -> dict[str, Any]:
+                try:
+                    mime_type, text = backend.read_resource(u)
+                except Exception as exc:
+                    return _error(rid, -32002, str(exc))
+                return _result(rid, {
+                    "contents": [{"uri": u, "mimeType": mime_type, "text": text}],
+                })
 
-    @mcp.tool()
-    async def get_diff(task_id: str, path: str | None = None, max_lines: int = 200) -> str:
-        """Diff of Gemini's changes (optionally one file). Request only what you need to review."""
-        return await call(partial(orch.get_diff, task_id, path, max_lines))
-
-    @mcp.tool()
-    async def get_log(task_id: str, round: int, iteration: int, tail_lines: int = 80) -> str:
-        """Tail of Gemini's raw transcript for one iteration. Use only to diagnose agent_error."""
-        return await call(partial(orch.get_log, task_id, round, iteration, tail_lines))
-
-    @mcp.tool()
-    async def submit_review(
-        task_id: str, verdict: Literal["approve", "revise", "reject"],
-        ac_results: dict[str, Literal["pass", "fail"]] | None = None,
-        feedback: list[FeedbackItem] | None = None, extra_rounds: int = 0, wait_seconds: float = 540,
-    ) -> str:
-        """Your verdict. ac_results marks type=review ACs. approve requires every AC = pass.
-        revise sends feedback to Gemini and runs a new round (returns its report). reject closes the task."""
-        return await call(partial(
-            orch.submit_review, task_id, verdict, ac_results,
-            [f.model_dump() for f in feedback] if feedback else None, extra_rounds, wait_seconds))
-
-    @mcp.tool()
-    async def finish_task(
-        task_id: str, action: Literal["merge", "keep", "discard"], auto_resolve_conflicts: bool = True,
-    ) -> str:
-        """merge: squash into the base branch (approved only; user's tree must be clean). If the base branch
-        advanced, the task is first rebased onto it and its command ACs re-run; on rebase conflicts Gemini gets
-        up to 2 special rounds to resolve them (protected/seed files are never touched), else the rebase is
-        aborted, the worktree restored and the conflicted files reported (status conflict) for your decision.
-        auto_resolve_conflicts=False skips Gemini and reports the conflict at once.
-        keep: leave the branch. discard: delete worktree and branch. Ask the user before merge."""
-        return await call(partial(orch.finish_task, task_id, action, auto_resolve_conflicts))
-
-    @mcp.tool()
-    async def list_artifacts(task_id: str) -> str:
-        """Full list of multimedia artifacts (image/video/audio) added or modified by Gemini,
-        with relative path, size, dimensions (when known), and absolute path in the worktree."""
-        return await call(partial(orch.list_artifacts, task_id))
-
-    @mcp.tool()
-    async def list_tasks(repo_path: str | None = None) -> str:
-        """List tasks (id, status, round, model, fallback, model_used, metrics, title)."""
-        return await call(partial(orch.list_tasks, repo_path))
-
-    @mcp.resource("cgm://config", mime_type="application/toml")
-    async def config_resource() -> str:
-        """Literal text of the active config.toml file, read from disk on each access."""
-        return await call_resource(orch.read_config)
-
-    @mcp.resource("cgm://tasks/{task_id}/log", mime_type="text/plain")
-    async def task_log_resource(task_id: str) -> str:
-        """Full untruncated logs for all rounds and iterations of a task."""
-        return await call_resource(partial(orch.read_task_log, task_id))
-
-    @mcp.resource("cgm://tasks/{task_id}/diff", mime_type="text/plain")
-    async def task_diff_resource(task_id: str) -> str:
-        """Full untruncated diff of a task (or final.diff snapshot once closed)."""
-        return await call_resource(partial(orch.read_task_diff, task_id))
-
-    @mcp.resource("cgm://tasks/{task_id}/artifacts", mime_type="text/plain")
-    async def task_artifacts_resource(task_id: str) -> str:
-        """Full untruncated list of multimedia artifacts for a task while its worktree exists."""
-        return await call_resource(partial(orch.list_artifacts, task_id))
-
-    return mcp
+            dispatch_async(req_id, run_resource)
+        else:
+            send(_error(req_id, -32601, f"Method not found: {method}"))
 
 
 def main() -> None:
-    settings = load_settings()
-    for d in (settings.data_dir, settings.runs_dir, settings.worktrees_dir):
-        d.mkdir(parents=True, exist_ok=True)
-    store = TaskStore(settings.db_path)
-    store.mark_interrupted()
-    orch = Orchestrator(settings, store)
-    atexit.register(orch.shutdown)
-    build_server(orch).run()
+    """Run the MCP server over real stdio, redirecting stray prints to stderr."""
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    sys.stdout = sys.stderr
+    backend = Backend()
+    try:
+        serve(backend, stdin, stdout)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        backend.shutdown()
