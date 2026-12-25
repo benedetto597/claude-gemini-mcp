@@ -331,6 +331,7 @@ def test_read_config_and_log_preserve_crlf_literally(tmp_path, monkeypatch, git_
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     set_calls([

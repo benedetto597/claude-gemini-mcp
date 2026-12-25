@@ -148,6 +148,7 @@ def test_without_any_model_argv_is_identical_to_before(fake_agy, git_repo, tmp_p
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_two_failures_escalate_to_fallback_on_iter_3_and_4(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     try:
@@ -206,6 +207,7 @@ def test_success_on_iter_2_does_not_escalate(fake_agy, git_repo, tmp_path):
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_new_round_returns_to_normal_model(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     try:

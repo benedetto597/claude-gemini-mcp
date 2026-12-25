@@ -152,6 +152,7 @@ def test_merge_blocked_when_user_tree_dirty(orch, git_repo):
     assert (git_repo / "src" / "app.py").read_text(encoding="utf-8") == "user edit\n"
 
 
+@pytest.mark.slow
 def test_merge_conflict_sets_conflict_and_revise_resolves(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"src/app.py": "BRANCH\n"}}, {"writes": {"src/app.py": "RESOLVED\n"}}])

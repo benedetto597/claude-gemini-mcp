@@ -197,6 +197,7 @@ def _setup_conflict_with_base_protected_change(
     return tid
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_code):
     settings, set_calls, _ = fake_agy
@@ -236,6 +237,7 @@ def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_c
         o.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_repo, exit_code):
     settings, set_calls, _ = fake_agy
@@ -277,6 +279,7 @@ def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_re
         o.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("tamper", [False, True])
 def test_merge_conflict_base_deletes_protected_file(fake_agy, git_repo, tamper):
     settings, set_calls, _ = fake_agy
@@ -298,6 +301,7 @@ def test_merge_conflict_base_deletes_protected_file(fake_agy, git_repo, tamper):
         o.shutdown()
 
 
+@pytest.mark.slow
 def test_merge_conflict_reverts_untouched_protected_file_to_before(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     resolved_app = "def add(a, b):\n    return a + b  # task_change + base_change\n"
@@ -317,6 +321,7 @@ def test_merge_conflict_reverts_untouched_protected_file_to_before(fake_agy, git
         o.shutdown()
 
 
+@pytest.mark.slow
 def test_merge_conflict_both_branches_changed_protected_file_not_reverted(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     (git_repo / "tests" / "shared.py").write_text("L1\nL2\nL3\nL4\nL5\n", encoding="utf-8")

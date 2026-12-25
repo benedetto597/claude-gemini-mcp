@@ -51,6 +51,7 @@ def read_pid(path: Path) -> int:
     return int(path.read_text())
 
 
+@pytest.mark.slow
 def test_three_tasks_run_in_parallel_wait_any_then_wait_all(orch, git_repo):
     o, base = orch
     t1, t2, t3 = (create(o, git_repo, m) for m in ("a.txt", "b.txt", "c.txt"))

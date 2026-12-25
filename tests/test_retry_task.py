@@ -35,6 +35,7 @@ def calls_made(settings):
     return int(counter.read_text()) if counter.exists() else 0
 
 
+@pytest.mark.slow
 def test_timeout_then_retry_keeps_previous_work(orch, git_repo):
     o, set_calls, prompt = orch
     o.settings = dataclasses.replace(o.settings, agy_timeout_s=6)
