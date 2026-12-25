@@ -110,8 +110,14 @@ class TaskStore:
     def mark_interrupted(self, include_pid: int | None = None) -> list[str]:
         """running → interrupted, except tasks whose owner process is still alive
         (another Claude Code session). Tasks owned by include_pid are always marked."""
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT data FROM tasks WHERE status=? ORDER BY id DESC",
+                (TaskStatus.RUNNING.value,),
+            ).fetchall()
         ids = []
-        for t in self.list():
+        for (raw,) in rows:
+            t = Task.model_validate_json(raw)
             if t.status == TaskStatus.RUNNING and (t.owner_pid == include_pid or not pid_alive(t.owner_pid)):
                 t.status = TaskStatus.INTERRUPTED
                 self.save(t)
