@@ -83,6 +83,32 @@ def test_copy_untracked_and_setup_artifacts_never_committed(orch, git_repo):
     assert "feature.txt" in tracked and ".env" not in tracked and "builddir" not in tracked
 
 
+def test_setup_changes_to_tracked_files_are_not_attributed_to_gemini(orch, git_repo):
+    o, set_calls, _ = orch
+    set_calls([{"writes": {"out.txt": "ok"}}])
+    tid, out = create(o, git_repo, [ac_cmd(1, "grep -q setup src/app.py")], protected_paths=["src"],
+                      setup_command="echo '# setup' >> src/app.py && echo x > nuevo.txt")
+    t = o.store.get(tid)
+    wt = Path(t.worktree_path)
+    o.run_task(tid, wait_seconds=300)
+    first = o.store.get(tid).history[0]
+    assert g.files_in_commit(wt, first.commit) == ["out.txt"]
+    assert first.protected_violations == [] and first.files_changed_count == 1
+    assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
+
+    assert g.files_in_commit(wt, t.work_base) == ["src/app.py"], "untracked outputs of the setup stay out"
+    assert git(wt, "log", "-1", "--format=%s", t.work_base) == "architect: setup_command changes"
+    assert "src/app.py" in out, "get_diff starts after this commit, so create_task has to name the files"
+
+
+def test_setup_without_tracked_changes_adds_no_commit(orch, git_repo):
+    o, _, _ = orch
+    tid, out = create(o, git_repo, [ac_cmd(1, "true")], setup_command="echo x > nuevo.txt")
+    t = o.store.get(tid)
+    assert t.work_base == t.base_commit and t.local_only_paths == ["nuevo.txt"]
+    assert "archivos versionados" not in out
+
+
 def test_full_cycle_revise_then_approve_merge(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"out.txt": "v1"}}, {"writes": {"out.txt": "v2"}}])

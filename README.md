@@ -356,7 +356,7 @@ Copy [config.example.toml](config.example.toml) to `~/.claude-gemini-mcp/config.
 - The base branch and working tree are untouched until `finish_task(merge)`, which requires a clean checkout on the base branch; rebase and conflict resolution happen strictly inside the worktree and roll back on failure.
 - Only deterministic exit-code-0 checks mark `command` ACs as `pass`; only Claude can approve a task.
 - Protected paths and `seed_files` modified by Gemini are automatically reverted and reported.
-- Files from `copy_untracked` (e.g. `.env`), `link_dirs`, and untracked outputs of `setup_command` are never committed.
+- Files from `copy_untracked` (e.g. `.env`), `link_dirs`, and untracked outputs of `setup_command` are never committed. Changes it makes to tracked files (e.g. a lockfile) go in their own commit before Gemini starts: they are part of the merge but not of `get_diff`, and `create_task` lists them.
 - Default budgets are bounded at 3 inner iterations x 3 outer rounds.
 - Multiple Claude Code sessions safely share `state.db`: task IDs are reserved atomically, active runs record their owner PID, and other sessions will not interrupt or relaunch them.
 

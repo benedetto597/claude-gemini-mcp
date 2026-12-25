@@ -204,6 +204,14 @@ class CreateStage(OrchestratorCore):
                 return "\n".join(lines)
             lines.append("setup_command: ok")
         task.local_only_paths = sorted(set(copies) | set(validated_links) | set(git_ops.untracked_paths(wt)))
+        if setup_command:
+            # Left uncommitted, these changes would go into Gemini's first iteration as its own work.
+            sha = git_ops.commit_all(wt, "architect: setup_command changes", task.local_only_paths)
+            if sha:
+                files = git_ops.files_in_commit(wt, sha)
+                extra = f" (+{len(files) - 10} más)" if len(files) > 10 else ""
+                lines.append("Aviso: setup_command cambió archivos versionados (commit propio: entran en el merge, "
+                             f"pero no en get_diff): {', '.join(files[:10])}{extra}")
         task.work_base = git_ops.head_commit(wt)
         self.store.save(task)
         lines.append("status: created → llama run_task")
