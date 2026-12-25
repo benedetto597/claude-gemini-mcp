@@ -67,3 +67,22 @@ def test_other_worktrees_and_the_repo_are_untouched(git_repo, tmp_path):
     assert (second / "new.txt").read_text(encoding="utf-8") == "wip"
     assert g.current_branch(second) == "gemini/T-0002"
     assert (git_repo / "src" / "app.py").is_file() and g.is_clean(git_repo)
+
+
+@win_only
+def test_npm_workspace_links_do_not_stop_the_removal(git_repo, tmp_path):
+    """npm workspaces link node_modules/@x/web -> apps/web; git deletes apps/ first and chokes on the broken link."""
+    (git_repo / "apps" / "web").mkdir(parents=True)
+    (git_repo / "apps" / "web" / "a.js").write_text("1", encoding="utf-8")
+    git(git_repo, "add", "-A")
+    git(git_repo, "commit", "-q", "-m", "workspace")
+    wt = _worktree(git_repo, tmp_path)
+    scope = wt / "node_modules" / "@x"
+    scope.mkdir(parents=True)
+    links.create_dir_link(wt / "apps" / "web", scope / "web")
+    (wt / "node_modules" / "z.js").write_text("1", encoding="utf-8")
+
+    g.remove_worktree(git_repo, wt, "gemini/T-0001", delete_branch=True)
+
+    assert not wt.exists()
+    assert (git_repo / "apps" / "web" / "a.js").is_file()
