@@ -8,8 +8,11 @@
 
 ## Pendiente
 1. Permiso del dueño para unir T-0202 y T-0205 en esta rama; luego `main` y push.
-2. Ajustes que van después de unirlas: quitar el respaldo FastMCP de `tests/mcp_client.py`, no escribir tras cerrar `serve`, ignorar `PS1`, README con `stages/`.
+2. Ajustes que van después de unirlas (parche `gemini-worker-ajustes-tras-unir.patch` en la carpeta de notas de la sesión): quitar el respaldo FastMCP de `tests/mcp_client.py`, no escribir tras cerrar `serve`, ignorar `PS1`, README con `stages/`.
 3. Borrar las seis carpetas que quedaron de tareas ya cerradas de otro repo (lista en el informe de la sesión).
 
+## Comprobado
+Esta rama + T-0202 + T-0205 + el parche, en un clon: 300 pruebas pasan, y el servidor responde a Claude Code real con un estado temporal.
+
 ## Siguiente paso exacto
-Con el permiso: unir `gemini/T-0202` y `gemini/T-0205` en esta rama, aplicar los ajustes del punto 2 y correr la suite completa.
+Con el permiso: unir `gemini/T-0202` y `gemini/T-0205` en esta rama, `git apply` del parche, push de la rama y PR para que corra la CI. Con la CI en verde, unir a `main`, actualizar la carpeta principal y borrar este archivo.
