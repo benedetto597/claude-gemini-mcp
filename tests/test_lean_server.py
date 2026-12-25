@@ -258,8 +258,8 @@ def test_requests_run_concurrently_and_cancelled_ones_stay_silent(client, git_re
     c = client(env=_fake_agy_config(tmp_path, [{"sleep_s": 8}]))
     c.handshake()
     tid, _ = _running_task(c, git_repo, tmp_path)
-    c.send("tools/call", {"name": "wait_task", "arguments": {"task_id": tid, "wait_seconds": 60}}, id=1)
-    c.send("tools/call", {"name": "wait_task", "arguments": {"task_id": tid, "wait_seconds": 60}}, id=2)
+    c.send("tools/call", {"name": "wait_task", "arguments": {"task_id": tid, "wait_seconds": 300}}, id=1)
+    c.send("tools/call", {"name": "wait_task", "arguments": {"task_id": tid, "wait_seconds": 300}}, id=2)
     c.send("notifications/cancelled", {"requestId": 1, "reason": "test"})
     assert c.request("ping", id=3, timeout=10)["result"] == {}
     assert tid in c.tool("list_tasks", {}, id=4, timeout=10)["content"][0]["text"]

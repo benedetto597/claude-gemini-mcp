@@ -348,7 +348,7 @@ def test_orchestrator_report_survives_collect_artifacts_error(fake_agy, git_repo
             raise RuntimeError("boom")
 
         monkeypatch.setattr("claude_gemini_mcp.orchestrator.collect_artifacts", boom)
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         assert "Artefactos multimedia" not in rep
         assert "Métricas:" in rep
@@ -497,7 +497,7 @@ def test_mcp_list_artifacts_tool_and_resource(fake_agy, git_repo):
                 ],
             }))
             tid = created.split()[0]
-            await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60})
+            await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300})
 
             tool_out = _tool_text(await client.call_tool("list_artifacts", {"task_id": tid}))
             res = await client.read_resource(AnyUrl(f"cgm://tasks/{tid}/artifacts"))

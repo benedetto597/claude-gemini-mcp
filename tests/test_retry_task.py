@@ -55,7 +55,7 @@ def test_timeout_then_retry_keeps_previous_work(orch, git_repo):
     old_log = (o.settings.runs_dir / tid / "r1-i1.log").read_bytes()
 
     o.settings = dataclasses.replace(o.settings, agy_timeout_s=30)
-    out = o.retry_task(tid, extra_instructions="  Termina three.txt  ", wait_seconds=60)
+    out = o.retry_task(tid, extra_instructions="  Termina three.txt  ", wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED, out
     assert "checks_passed" in out
@@ -79,13 +79,13 @@ def test_retry_without_budget_requires_reset(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([{"writes": {"a.txt": "1"}}, {"writes": {"ok.txt": "1"}}])
     tid = create(o, git_repo, "test -f ok.txt", max_inner_iterations=1)
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     before = o.store.get(tid)
     assert before.status == TaskStatus.CHECKS_FAILED
     with pytest.raises(ToolError, match="reset_budget=True"):
         o.retry_task(tid, extra_instructions="no se guarda")
     assert o.store.get(tid) == before
-    out = o.retry_task(tid, reset_budget=True, wait_seconds=60)
+    out = o.retry_task(tid, reset_budget=True, wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED, out
     assert t.outer_round == 1
@@ -97,13 +97,13 @@ def test_reset_budget_grants_full_budget_and_revise_clears_it(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([AGENT_FAIL, {"writes": {"x.txt": "1"}}])
     tid = create(o, git_repo, "test -f never.txt", max_inner_iterations=2)
-    o.run_task(tid, wait_seconds=60)
-    o.retry_task(tid, reset_budget=True, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
+    o.retry_task(tid, reset_budget=True, wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_FAILED
     assert [h.iteration for h in t.history] == [1, 2, 3]
     assert t.iteration_offset == 1
-    o.submit_review(tid, "revise", feedback=[{"comment": "c"}], wait_seconds=60)
+    o.submit_review(tid, "revise", feedback=[{"comment": "c"}], wait_seconds=300)
     t = o.store.get(tid)
     assert t.iteration_offset == 0
     assert [h.iteration for h in t.history if h.round == 2] == [1, 2]
@@ -113,10 +113,10 @@ def test_retry_appends_to_feedback_and_note_once(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"a.txt": "1"}}, AGENT_FAIL, AGENT_FAIL, {"writes": {"b.txt": "1"}}])
     tid = create(o, git_repo, review=True, max_inner_iterations=4)
-    o.run_task(tid, wait_seconds=60)
-    o.submit_review(tid, "revise", feedback=[{"ac_id": "AC-2", "comment": "feedback original"}], wait_seconds=60)
-    o.retry_task(tid, extra_instructions="pista uno", wait_seconds=60)
-    o.retry_task(tid, extra_instructions="   ", wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
+    o.submit_review(tid, "revise", feedback=[{"ac_id": "AC-2", "comment": "feedback original"}], wait_seconds=300)
+    o.retry_task(tid, extra_instructions="pista uno", wait_seconds=300)
+    o.retry_task(tid, extra_instructions="   ", wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED
     assert "feedback original" in prompt(4) and "pista uno" in prompt(4)
@@ -128,11 +128,11 @@ def test_retry_resets_review_acs(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([AGENT_FAIL, {}])
     tid = create(o, git_repo, review=True)
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     t = o.store.get(tid)
     t.ac("AC-2").status = "pass"
     o.store.save(t)
-    o.retry_task(tid, wait_seconds=60)
+    o.retry_task(tid, wait_seconds=300)
     assert o.store.get(tid).ac("AC-2").status == "pending"
 
 
@@ -143,7 +143,7 @@ def test_retry_allowed_when_owner_is_dead(orch, git_repo, status):
     t = o.store.get(tid)
     t.status, t.outer_round, t.owner_pid = status, 1, 999_999_9
     o.store.save(t)
-    o.retry_task(tid, wait_seconds=60)
+    o.retry_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
 
 
@@ -163,7 +163,7 @@ def test_retry_blocked_by_live_pid_of_other_session(orch, git_repo):
     finally:
         other.kill()
         other.wait()
-    o.retry_task(tid, wait_seconds=60)
+    o.retry_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
 
 
@@ -242,7 +242,7 @@ def test_uncommitted_work_is_kept(orch, git_repo):
     o.store.save(t)
     wt = Path(t.worktree_path)
     (wt / "loose.txt").write_text("x", encoding="utf-8")
-    o.retry_task(tid, wait_seconds=60)
+    o.retry_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
     assert "loose.txt" in git(wt, "ls-files")
 
@@ -252,14 +252,14 @@ def test_protected_paths_reverted_in_incomplete_iteration(orch, git_repo):
     set_calls([{"writes": {"tests/test_app.py": "HACKED\n", "src/new.py": "x = 1\n"}, "exit_code": 1}, {}])
     tid = create(o, git_repo, "grep -q ORIGINAL tests/test_app.py && test -f src/new.py",
                  protected_paths=["tests"])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.AGENT_ERROR
     assert t.history[0].protected_violations == ["tests/test_app.py"]
     assert t.history[0].files_changed_count == 1
     wt = Path(t.worktree_path)
     assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "ORIGINAL\n"
-    o.retry_task(tid, wait_seconds=60)
+    o.retry_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
 
 

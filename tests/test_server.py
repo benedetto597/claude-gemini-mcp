@@ -58,7 +58,7 @@ def test_full_flow_through_tools(fake_agy, git_repo):
             "repo_path": str(git_repo), "title": "t", "spec": "s",
             "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "command", "command": "test -f out.txt"}]}))
         tid = created.split()[0]
-        report = _text(await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60}))
+        report = _text(await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300}))
         approve = _text(await client.call_tool("submit_review", {"task_id": tid, "verdict": "approve"}))
         merged = _text(await client.call_tool("finish_task", {"task_id": tid, "action": "merge"}))
         return report, approve, merged

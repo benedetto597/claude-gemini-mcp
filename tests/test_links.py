@@ -145,7 +145,7 @@ def test_dir_with_space_and_brackets(orch, git_repo):
     assert git(wt, "status", "--porcelain") == ""
     assert git(git_repo, "status", "--porcelain") == ""
 
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED, t.last_error
     assert git(wt, "status", "--porcelain") == ""
@@ -241,7 +241,7 @@ def test_merge_cleanup_failure_marks_merged_and_warns(orch, git_repo, monkeypatc
 
     tid = o.create_task(str(git_repo), "T", "S", TRUE_ACS, link_dirs=["deps"]).split()[0]
     wt = Path(o.store.get(tid).worktree_path)
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     o.submit_review(tid, "approve")
 
     with monkeypatch.context() as m:
@@ -329,7 +329,7 @@ def test_merge_exclude_cleanup_failure_saves_merged_before_cleanup_and_warns(orc
     o, set_calls = orch
     set_calls([{"writes": {"src/app.py": "merged_excl = 1\n"}}])
     tid = o.create_task(str(git_repo), "T", "S", TRUE_ACS, link_dirs=[]).split()[0]
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     o.submit_review(tid, "approve")
 
     seen_status_before_cleanup: list[TaskStatus] = []

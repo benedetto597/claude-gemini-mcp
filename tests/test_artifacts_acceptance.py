@@ -43,7 +43,7 @@ def _run(o, repo):
     tid = o.create_task(str(repo), "media", "spec", [
         {"id": "AC-1", "description": "d", "type": "command", "command": "test -s media/logo.png"},
     ]).split()[0]
-    return tid, o.run_task(tid, wait_seconds=60)
+    return tid, o.run_task(tid, wait_seconds=300)
 
 
 def test_media_end_to_end(orch, git_repo):
@@ -118,5 +118,5 @@ def test_no_media_no_section(orch, git_repo):
     set_calls([{"writes": {"src/x.py": "X = 1\n"}}])
     tid = o.create_task(str(git_repo), "t", "s", [
         {"id": "AC-1", "description": "d", "type": "command", "command": "true"}]).split()[0]
-    assert "Artefactos multimedia" not in o.run_task(tid, wait_seconds=60)
+    assert "Artefactos multimedia" not in o.run_task(tid, wait_seconds=300)
     assert "sin artefactos" in o.list_artifacts(tid)

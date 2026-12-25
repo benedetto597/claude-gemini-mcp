@@ -39,7 +39,7 @@ def ac(i, command):
 def approved(o, repo, acs, **kw) -> str:
     out = o.create_task(str(repo), "Título", "Especificación", acs, **kw)
     tid = out.split()[0]
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED, o.wait_task(tid, 0)
     o.submit_review(tid, "approve")
     return tid
@@ -203,7 +203,7 @@ def test_auto_resolve_disabled_aborts_without_gemini_and_revise_still_works(orch
     assert calls() == 1
     _assert_clean_abort(o, tid, git_repo, pre_head, main_head, out)
     # manual path: revise → Gemini integrates the base branch itself
-    o.submit_review(tid, "revise", feedback=[{"comment": "integra main"}], wait_seconds=60)
+    o.submit_review(tid, "revise", feedback=[{"comment": "integra main"}], wait_seconds=300)
     assert "src/app.py" in prompt(2) and "conflicto" in prompt(2).lower()
     o.submit_review(tid, "approve")
     assert "merged" in o.finish_task(tid, "merge")

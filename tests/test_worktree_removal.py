@@ -70,6 +70,23 @@ def test_other_worktrees_and_the_repo_are_untouched(git_repo, tmp_path):
 
 
 @win_only
+@pytest.mark.parametrize("where", ["node_modules", "node_modules/@scope/pkg"])
+def test_files_outside_the_worktree_survive(git_repo, tmp_path, where):
+    """`git worktree remove --force` (seen with git 2.53) follows junctions and empties their target."""
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "sub" / "keep.txt").write_text("keep", encoding="utf-8")
+    wt = _worktree(git_repo, tmp_path)
+    (wt / where).parent.mkdir(parents=True, exist_ok=True)
+    links.create_dir_link(outside, wt / where)
+
+    g.remove_worktree(git_repo, wt, "gemini/T-0001", delete_branch=True)
+
+    assert not wt.exists()
+    assert (outside / "sub" / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+@win_only
 def test_npm_workspace_links_do_not_stop_the_removal(git_repo, tmp_path):
     """npm workspaces link node_modules/@x/web -> apps/web; git deletes apps/ first and chokes on the broken link."""
     (git_repo / "apps" / "web").mkdir(parents=True)

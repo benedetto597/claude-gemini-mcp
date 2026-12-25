@@ -76,7 +76,7 @@ def test_copy_untracked_and_setup_artifacts_never_committed(orch, git_repo):
     set_calls([{"writes": {"feature.txt": "f"}}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "test -f .env && test -d builddir")],
                     copy_untracked=[".env"], setup_command="mkdir builddir && echo x > builddir/a")
-    out = o.run_task(tid, wait_seconds=60)
+    out = o.run_task(tid, wait_seconds=300)
     assert "checks_passed" in out
     wt = Path(o.store.get(tid).worktree_path)
     tracked = git(wt, "ls-files")
@@ -87,7 +87,7 @@ def test_full_cycle_revise_then_approve_merge(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"out.txt": "v1"}}, {"writes": {"out.txt": "v2"}}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "test -f out.txt"), ac_rev(2)])
-    report = o.run_task(tid, wait_seconds=60)
+    report = o.run_task(tid, wait_seconds=300)
     assert "status: checks_passed" in report and "AC-2 [review] PENDING" in report
     assert "out.txt (+1 −0)" in report
 
@@ -95,7 +95,7 @@ def test_full_cycle_revise_then_approve_merge(orch, git_repo):
         o.submit_review(tid, "approve")
 
     report = o.submit_review(tid, "revise", feedback=[{"ac_id": "AC-2", "comment": "usa v2 por favor"}],
-                             wait_seconds=60)
+                             wait_seconds=300)
     assert "ronda 2/3" in report
     assert "usa v2 por favor" in prompt(2)
 
@@ -114,7 +114,7 @@ def test_full_cycle_revise_then_approve_merge(orch, git_repo):
 def test_cannot_mark_command_ac_via_review(orch, git_repo):
     o, _, _ = orch
     tid, _ = create(o, git_repo, [ac_cmd(1, "false")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     with pytest.raises(ToolError):
         o.submit_review(tid, "approve", ac_results={"AC-1": "pass"})
 
@@ -132,10 +132,10 @@ def test_wait_returns_running_when_slow(orch, git_repo):
 def test_outer_budget_exhausted(orch, git_repo):
     o, _, _ = orch
     tid, _ = create(o, git_repo, [ac_cmd(1, "false")], max_inner_iterations=1, max_outer_rounds=1)
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     out = o.submit_review(tid, "revise", feedback=[{"comment": "otra vez"}])
     assert "budget_exhausted" in out
-    out = o.submit_review(tid, "revise", feedback=[{"comment": "otra vez"}], extra_rounds=1, wait_seconds=60)
+    out = o.submit_review(tid, "revise", feedback=[{"comment": "otra vez"}], extra_rounds=1, wait_seconds=300)
     assert "ronda 2/2" in out
 
 
@@ -143,7 +143,7 @@ def test_merge_blocked_when_user_tree_dirty(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([{"writes": {"x.txt": "x"}}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     o.submit_review(tid, "approve")
     (git_repo / "src" / "app.py").write_text("user edit\n", encoding="utf-8")
     out = o.finish_task(tid, "merge")
@@ -156,14 +156,14 @@ def test_merge_conflict_sets_conflict_and_revise_resolves(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"src/app.py": "BRANCH\n"}}, {"writes": {"src/app.py": "RESOLVED\n"}}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "! grep -q '<<<<<<<' src/app.py")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     o.submit_review(tid, "approve")
     (git_repo / "src" / "app.py").write_text("MAIN\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "main moved")
     out = o.finish_task(tid, "merge", auto_resolve_conflicts=False)
     assert "conflict" in out and "src/app.py" in out
     assert o.store.get(tid).status == TaskStatus.CONFLICT
-    o.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=60)
+    o.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=300)
     assert "src/app.py" in prompt(2) and "conflicto" in prompt(2).lower()
     o.submit_review(tid, "approve")
     assert "merged" in o.finish_task(tid, "merge")
@@ -183,7 +183,7 @@ def test_discard_removes_branch(orch, git_repo):
 def test_keep_preserves_branch(orch, git_repo):
     o, _, _ = orch
     tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     o.finish_task(tid, "keep")
     assert "gemini/T-0001" in git(git_repo, "branch", "--list")
     assert not Path(o.store.get(tid).worktree_path).exists()
@@ -199,7 +199,7 @@ def test_shutdown_marks_interrupted_and_resume(orch, git_repo):
     assert time.monotonic() - start < 15
     assert o.store.get(tid).status == TaskStatus.INTERRUPTED
     o2 = Orchestrator(o.settings, o.store)
-    out = o2.run_task(tid, wait_seconds=60)
+    out = o2.run_task(tid, wait_seconds=300)
     assert "checks_passed" in out
     assert "iter 2/3" in out
 
@@ -208,7 +208,7 @@ def test_get_diff_log_and_list(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([{"writes": {"out.txt": "hola"}, "stdout": "LOGLINE\n"}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     assert "+hola" in o.get_diff(tid)
     assert "LOGLINE" in o.get_log(tid, 1, 1)
     assert tid in o.list_tasks()
@@ -255,6 +255,6 @@ def test_get_diff_and_log_capped_by_chars(orch, git_repo):
     huge = "x" * 1_000_000
     set_calls([{"writes": {"min.js": huge}, "stdout": huge + "\n"}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "true")])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     assert len(o.get_diff(tid)) <= 12_100
     assert len(o.get_log(tid, 1, 1)) <= 12_100

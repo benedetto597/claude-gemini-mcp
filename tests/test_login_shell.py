@@ -9,7 +9,8 @@ import pytest
 from claude_gemini_mcp import checks
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Git Bash only")
-VOLATILE = {"SHLVL", "_", "PWD", "OLDPWD", "CHERE_INVOKING", "DUMP_PY"}
+# PS1 is the interactive prompt: a non-login, non-interactive bash drops it.
+VOLATILE = {"SHLVL", "_", "PWD", "OLDPWD", "CHERE_INVOKING", "DUMP_PY", "PS1"}
 DUMP = '"$DUMP_PY" -I -c "import json, os; print(json.dumps(dict(os.environ)))"'
 
 
@@ -28,9 +29,10 @@ def argvs(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DUMP_PY", sys.executable.replace("\\", "/"))
     monkeypatch.setattr(checks, "run_process", spy)
-    checks.login_env.cache_clear()
+    clear = checks.login_env.cache_clear  # a test may replace login_env itself
+    clear()
     yield seen
-    checks.login_env.cache_clear()
+    clear()
 
 
 def _logins(argvs) -> int:

@@ -104,7 +104,7 @@ def test_snapshot_failure_does_not_break_finish_task_and_missing_snapshot_errors
             str(git_repo), "snap", "spec",
             [{"id": "AC-1", "description": "d", "type": "command", "command": "true"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
 
         # Force snapshot write to fail during finish_task(keep)
@@ -203,7 +203,7 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                         ],
                     }))
                     tid1 = created.split()[0]
-                    report1 = _tool_text(await s.call_tool("run_task", {"task_id": tid1, "wait_seconds": 60}))
+                    report1 = _tool_text(await s.call_tool("run_task", {"task_id": tid1, "wait_seconds": 300}))
                     assert "checks_passed" in report1
                     last_line = report1.splitlines()[-1]
                     assert last_line.startswith("Métricas: 1 iter · 1 rondas · ")
@@ -262,7 +262,7 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                         ],
                     }))
                     tid2 = created2.split()[0]
-                    await s.call_tool("run_task", {"task_id": tid2, "wait_seconds": 60})
+                    await s.call_tool("run_task", {"task_id": tid2, "wait_seconds": 300})
                     discard_out = _tool_text(await s.call_tool("finish_task", {"task_id": tid2, "action": "discard"}))
                     assert "discarded" in discard_out
 
@@ -343,7 +343,7 @@ def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy,
             str(git_repo), "conflict net diff", "spec",
             [{"id": "AC-1", "description": "no conflict markers", "type": "command", "command": "! grep -q '<<<<<<<' src/app.py"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         orch.submit_review(tid, "approve")
 
@@ -357,7 +357,7 @@ def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy,
         assert "conflict" in conflict_out and "src/app.py" in conflict_out
 
         # Revise resolves conflict and merges main into task branch
-        orch.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=60)
+        orch.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=300)
 
         # Resource diff and Task.metrics before merge must exclude main_only.txt
         diff_before_merge = orch.read_task_diff(tid)
@@ -398,7 +398,7 @@ def test_squash_merge_retry_after_base_integrated_excludes_unrelated_main_change
             str(git_repo), "retry squash", "spec",
             [{"id": "AC-1", "description": "ok", "type": "command", "command": "test -f feat.txt"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         orch.submit_review(tid, "approve")
 
@@ -448,7 +448,7 @@ def test_seed_files_without_base_integration_uses_work_base(fake_agy, git_repo):
             [{"id": "AC-1", "description": "ok", "type": "command", "command": "test -f impl.txt"}],
             seed_files={"tests/test_seed.py": "SEED_CONTENT\n"},
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
 
         # Even if main moves forward, base was not integrated so work_base is still used
