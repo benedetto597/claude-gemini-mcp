@@ -8,14 +8,13 @@ from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
 from claude_gemini_mcp.models import AcceptanceCriterion, Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import git
+from mcp_client import connect
 
 
 def test_created_state_suggests_run_task(fake_agy, git_repo):
@@ -122,10 +121,9 @@ def test_mcp_retry_task_roundtrip(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     set_calls([{"exit_code": 1}, {"writes": {"out.txt": "ok"}}])
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             created = await client.call_tool("create_task", {
                 "repo_path": str(git_repo), "title": "t", "spec": "s",
                 "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "command", "command": "test -f out.txt"}],

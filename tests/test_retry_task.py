@@ -280,10 +280,15 @@ def test_fallback_model_is_relative_to_offset(settings):
 
 def test_retry_tool_registered_with_schema(settings):
     import anyio
-    from claude_gemini_mcp.server import build_server
+    from mcp_client import connect
 
     o = Orchestrator(settings, TaskStore(settings.db_path))
-    tools = {t.name: t for t in anyio.run(build_server(o).list_tools)}
+
+    async def list_tools():
+        async with connect(o) as client:
+            return (await client.list_tools()).tools
+
+    tools = {t.name: t for t in anyio.run(list_tools)}
     schema = tools["retry_task"].inputSchema
     assert {"task_id", "extra_instructions", "reset_budget"} <= set(schema["properties"])
     assert schema["required"] == ["task_id"]
