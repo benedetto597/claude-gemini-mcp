@@ -103,6 +103,7 @@ def serve(backend: Backend, stdin: BinaryIO, stdout: BinaryIO) -> None:
     write_lock = threading.Lock()
     state_lock = threading.Lock()
     inflight: dict[tuple[type, Any], list[_CallSlot]] = {}
+    closed = False  # guarded by write_lock: a late daemon thread must not hold stdout at interpreter exit
 
     def send(payload: dict[str, Any]) -> None:
         data = _encode(payload)
@@ -135,7 +136,7 @@ def serve(backend: Backend, stdin: BinaryIO, stdout: BinaryIO) -> None:
                                 if not slots:
                                     del inflight[key]
                         cancelled = slot.cancelled
-                    if data is not None and not cancelled:
+                    if data is not None and not cancelled and not closed:
                         _write_bytes(stdout, data)
 
         threading.Thread(target=runner, daemon=True).start()
@@ -246,6 +247,11 @@ def serve(backend: Backend, stdin: BinaryIO, stdout: BinaryIO) -> None:
             dispatch_async(req_id, run_resource)
         else:
             send(_error(req_id, -32601, f"Method not found: {method}"))
+
+    acquired = write_lock.acquire(timeout=5)  # a client that stopped reading must not block the shutdown
+    closed = True
+    if acquired:
+        write_lock.release()
 
 
 def main() -> None:

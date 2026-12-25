@@ -137,7 +137,8 @@ stateDiagram-v2
 | --- | --- |
 | `server.py` | Standard-library stdio JSON-RPC server with lazy backend loading, serving `manifest.json` and dispatching tool/resource calls on daemon threads |
 | `api.py` | Pydantic argument schemas, tool/resource registry, input validation, and `manifest.json` generator |
-| `orchestrator.py` | Task lifecycle (`create`, `run`, `retry`, `wait*`, `submit_review`, `finish_task`), per-repo locking, rebase/conflict integration |
+| `orchestrator.py` | `Orchestrator`: composes the stages below and shuts them down |
+| `stages/` | One module per stage of the task lifecycle: `create`, `wait`, `run` (and `retry`), `review`, `integrate` (rebase/conflicts), `finish`, `inspection` (diffs, logs, resources); `core` holds the shared state and locks |
 | `loop.py` | Inner worker/check loop, model escalation (`resolve_model`), protected-path reversion, and task/iteration metric updates |
 | `worker.py` | Prompt rendering (`prompts/worker.md`, `prompts/resolve.md`), `agy` argv construction, execution, and JSON self-report parsing |
 | `checks.py` | Shell command runner (`bash`, `powershell`, `cmd`) and `command` AC verification |
@@ -395,7 +396,8 @@ claude-gemini-mcp/
 │   ├── server.py          stdlib stdio JSON-RPC server with lazy backend loading
 │   ├── api.py             Pydantic tool schemas, dispatch registry, and manifest builder
 │   ├── manifest.json      pre-generated MCP tool and resource manifest
-│   ├── orchestrator.py    task lifecycle, parallel waits, rebase/merge coordination
+│   ├── orchestrator.py    composes the lifecycle stages
+│   ├── stages/            core, create, wait, run, review, integrate, finish, inspection
 │   ├── loop.py            inner worker/check loop, model escalation, protected-path revert
 │   ├── worker.py          prompt rendering, agy invocation, JSON self-report parser
 │   ├── checks.py          shell runner and command AC evaluation

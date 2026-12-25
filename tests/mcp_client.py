@@ -9,22 +9,11 @@ from mcp.shared.message import SessionMessage
 from mcp.types import JSONRPCMessage
 
 from claude_gemini_mcp.orchestrator import Orchestrator
-
-try:
-    from claude_gemini_mcp.server import Backend, serve
-except ImportError:  # until the lean server lands
-    Backend = serve = None
+from claude_gemini_mcp.server import Backend, serve
 
 
 @asynccontextmanager
 async def connect(orch: Orchestrator):
-    if serve is None:
-        from mcp.shared.memory import create_connected_server_and_client_session
-
-        from claude_gemini_mcp.server import build_server
-        async with create_connected_server_and_client_session(build_server(orch)._mcp_server) as client:
-            yield client
-        return
     srv_in, to_srv = os.pipe()
     from_srv, srv_out = os.pipe()
     f_in, f_out = os.fdopen(srv_in, "rb"), os.fdopen(srv_out, "wb")

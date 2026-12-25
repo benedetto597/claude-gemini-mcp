@@ -637,7 +637,8 @@ def remove_worktree(
                 raise GitError(f"el enlace '{rel}' sigue activo en {wt}; se aborta la eliminación del worktree")
     first_failed: str | None = None
     if wt.exists():
-        # On Windows git worktree remove follows NTFS junctions and fails on >MAX_PATH; delete via Python.
+        # On Windows `git worktree remove` follows junctions and deletes the files they point to, even outside
+        # the worktree; it also stops at paths over MAX_PATH. Never call it there.
         if sys.platform != "win32":
             _run(["worktree", "remove", "--force", str(wt)], repo, check=False)
         if wt.exists():

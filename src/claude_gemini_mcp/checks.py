@@ -21,7 +21,7 @@ _GIT_BASH_CANDIDATES = [
     r"C:\Program Files (x86)\Git\bin\bash.exe",
 ]
 _USER_PROFILES = (".bash_profile", ".bash_login", ".profile", ".bashrc")
-_VOLATILE_ENV_KEYS = frozenset({"SHLVL", "_", "PWD", "OLDPWD", "CHERE_INVOKING"})
+_VOLATILE_ENV_KEYS = frozenset({"SHLVL", "_", "PWD", "OLDPWD", "CHERE_INVOKING", "PS1"})
 _DUMP_ENV_CODE = "import json, os; print(json.dumps(dict(os.environ)))"
 _LOGIN_ENV_TIMEOUT_S = 60.0
 _LOGIN_ENV_LOCK = threading.Lock()
@@ -108,10 +108,7 @@ def run_command(command: str, cwd: Path, shell: ShellName, bash_path: str | None
         with _LOGIN_ENV_LOCK:
             captured = login_env(bash)
         if captured is not None:
-            ps1 = captured.get("PS1")
-            # Non-interactive bash unsets inherited PS1 at startup, whereas /etc/profile exports it.
-            cmd = f"export PS1={shlex.quote(ps1)}\n{command}" if ps1 is not None else command
-            return run_process([_inner_bash(bash), "-c", cmd], cwd, timeout_s, env=captured, on_start=on_start)
+            return run_process([_inner_bash(bash), "-c", command], cwd, timeout_s, env=captured, on_start=on_start)
         # CHERE_INVOKING keeps Git Bash login shells in cwd instead of $HOME.
         return run_process([bash, "-lc", command], cwd, timeout_s, env={"CHERE_INVOKING": "1"}, on_start=on_start)
     return run_process(shell_argv(shell, command, bash_path), cwd, timeout_s,
