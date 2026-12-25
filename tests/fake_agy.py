@@ -59,10 +59,11 @@ def main() -> int:
     counter.write_text(str(n))
     run = {"pid": os.getpid(), "start": time.time()}
     run_file = Path(f"{prefix}.run{n}.json")
-    run_file.write_text(json.dumps(run), encoding="utf-8")
     prompt_file = Path(sys.argv[1])
     Path(f"{prefix}.prompt{n}.md").write_text(prompt_file.read_text(encoding="utf-8"), encoding="utf-8")
     Path(f"{prefix}.argv{n}.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+    # last: tests take this file as "the call has started" and may kill the process right after
+    run_file.write_text(json.dumps(run), encoding="utf-8")
     call = calls[min(n, len(calls)) - 1]
     if call.get("spawn"):
         _spawn(call["spawn"], prefix, n)
