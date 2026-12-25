@@ -347,7 +347,7 @@ def test_orchestrator_report_survives_collect_artifacts_error(fake_agy, git_repo
         def boom(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr("claude_gemini_mcp.orchestrator.collect_artifacts", boom)
+        monkeypatch.setattr("claude_gemini_mcp.stages.core.collect_artifacts", boom)
         rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         assert "Artefactos multimedia" not in rep
