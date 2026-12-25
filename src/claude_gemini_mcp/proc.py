@@ -23,6 +23,7 @@ from typing import Callable
 
 WIN = sys.platform == "win32"
 _MAX_MEMORY_LINES = 5000
+READER_GRACE_S = 5  # wait for the last output once the process has ended
 
 
 @dataclass
@@ -252,13 +253,19 @@ def run_process(
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         log_fh = open(log_path, "a", encoding="utf-8")
 
+    output_lock = threading.Lock()
+    finished = False  # guarded by output_lock
+
     def _reader() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
-            lines.append(line)
-            if log_fh:
-                log_fh.write(line)
-                log_fh.flush()
+            with output_lock:
+                if finished:
+                    continue  # keep draining: a full or closed pipe would block or break the writer
+                lines.append(line)
+                if log_fh:
+                    log_fh.write(line)
+                    log_fh.flush()
 
     reader = threading.Thread(target=_reader, daemon=True)
     reader.start()
@@ -280,8 +287,12 @@ def run_process(
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
-    reader.join(timeout=5)
+    # A process left in the background can keep the output open, and the reader alive, after this returns.
+    reader.join(timeout=READER_GRACE_S)
     _close_job(proc_job)
-    if log_fh:
-        log_fh.close()
-    return ProcResult(None if timed_out else proc.returncode, "".join(lines), timed_out)
+    with output_lock:
+        finished = True
+        output = "".join(lines)
+        if log_fh:
+            log_fh.close()
+    return ProcResult(None if timed_out else proc.returncode, output, timed_out)
