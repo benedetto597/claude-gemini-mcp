@@ -29,3 +29,7 @@ claude_gemini_mcp = ["prompts/*.md"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: waits on purpose or chains dozens of processes; CI skips it, run it locally before merging",
+]

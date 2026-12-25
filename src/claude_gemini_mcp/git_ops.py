@@ -566,3 +566,7 @@ def remove_worktree(
     _run(["worktree", "prune"], repo, check=False)
     if delete_branch:
         _run(["branch", "-D", branch], repo, check=False)
+    try:
+        wt.parent.rmdir()  # per-repo folder: only succeeds when this was its last worktree
+    except OSError:
+        pass

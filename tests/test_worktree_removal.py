@@ -1,0 +1,69 @@
+"""remove_worktree must really delete the folder, or say it could not (git gives up on long paths)."""
+import os
+import sys
+
+import pytest
+
+from claude_gemini_mcp import git_ops as g
+from claude_gemini_mcp import links
+from conftest import git
+
+win_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows file semantics")
+
+
+def _worktree(repo, root, tid="T-0001"):
+    wt = root / "worktrees" / "my_repo" / tid
+    g.create_worktree(repo, wt, f"gemini/{tid}", g.head_commit(repo))
+    return wt
+
+
+def _long(path):
+    return f"\\\\?\\{path}" if sys.platform == "win32" else str(path)
+
+
+@win_only
+def test_paths_longer_than_max_path_are_deleted_without_following_links(git_repo, tmp_path):
+    wt = _worktree(git_repo, tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    deep = wt / "node_modules"
+    links_parent = deep / "@scope"
+    links_parent.mkdir(parents=True)
+    links.create_dir_link(outside, links_parent / "pkg")
+    while len(str(deep)) < 300:
+        deep = deep / ("d" * 40)
+    os.makedirs(_long(deep))
+    readonly = _long(deep / "f.js")
+    with open(readonly, "w", encoding="utf-8") as fh:
+        fh.write("1")
+    os.chmod(readonly, 0o444)
+
+    g.remove_worktree(git_repo, wt, "gemini/T-0001", delete_branch=True)
+
+    assert not wt.exists() and not wt.parent.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert "gemini/T-0001" not in git(git_repo, "branch", "--list", "gemini/*")
+    assert "T-0001" not in git(git_repo, "worktree", "list")
+
+
+@win_only
+def test_file_in_use_is_reported_and_a_second_attempt_finishes(git_repo, tmp_path):
+    wt = _worktree(git_repo, tmp_path)
+    (wt / "node_modules").mkdir()
+    with open(wt / "node_modules" / "busy.js", "w", encoding="utf-8"):
+        with pytest.raises(g.GitError, match="busy.js"):
+            g.remove_worktree(git_repo, wt, "gemini/T-0001", delete_branch=False)
+        assert wt.exists()
+    g.remove_worktree(git_repo, wt, "gemini/T-0001", delete_branch=True)
+    assert not wt.exists() and not wt.parent.exists()
+    assert git(git_repo, "branch", "--list", "gemini/*") == ""
+
+
+def test_other_worktrees_and_the_repo_are_untouched(git_repo, tmp_path):
+    first, second = _worktree(git_repo, tmp_path), _worktree(git_repo, tmp_path, "T-0002")
+    (second / "new.txt").write_text("wip", encoding="utf-8")
+    g.remove_worktree(git_repo, first, "gemini/T-0001", delete_branch=True)
+    assert (second / "new.txt").read_text(encoding="utf-8") == "wip"
+    assert g.current_branch(second) == "gemini/T-0002"
+    assert (git_repo / "src" / "app.py").is_file() and g.is_clean(git_repo)
