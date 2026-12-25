@@ -110,6 +110,19 @@ def test_reset_budget_grants_full_budget_and_revise_clears_it(orch, git_repo):
     assert [h.iteration for h in t.history if h.round == 2] == [1, 2]
 
 
+def test_retry_after_agent_error_does_not_spend_a_round(orch, git_repo):
+    o, set_calls, _ = orch
+    set_calls([AGENT_FAIL, AGENT_FAIL, {}])
+    tid = create(o, git_repo, max_outer_rounds=1)
+    o.run_task(tid, wait_seconds=300)
+    for expected in (TaskStatus.AGENT_ERROR, TaskStatus.CHECKS_PASSED):
+        assert o.store.get(tid).status == TaskStatus.AGENT_ERROR
+        o.retry_task(tid, wait_seconds=300)
+        t = o.store.get(tid)
+        assert (t.status, t.outer_round) == (expected, 1)
+    assert [(h.round, h.iteration) for h in t.history] == [(1, 1), (1, 2), (1, 3)]
+
+
 def test_retry_appends_to_feedback_and_note_once(orch, git_repo):
     o, set_calls, prompt = orch
     set_calls([{"writes": {"a.txt": "1"}}, AGENT_FAIL, AGENT_FAIL, {"writes": {"b.txt": "1"}}])
