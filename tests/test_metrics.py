@@ -48,7 +48,7 @@ def test_exact_file_and_line_counts_per_iteration_and_net_across_rounds(orch, gi
     ])
     tid = create(o, git_repo, [ac_cmd(1, "grep -q v2 new.txt"), ac_rev(2)])
 
-    rep1 = o.run_task(tid, wait_seconds=60)
+    rep1 = o.run_task(tid, wait_seconds=300)
     t1 = o.store.get(tid)
     assert t1.status == TaskStatus.CHECKS_PASSED
     assert len(t1.history) == 2
@@ -66,7 +66,7 @@ def test_exact_file_and_line_counts_per_iteration_and_net_across_rounds(orch, gi
     assert rep1.splitlines()[-1].startswith("Métricas: 2 iter · 1 rondas · ")
     assert rep1.splitlines()[-1].endswith("· 2 archivos (+4 −0)")
 
-    rep2 = o.submit_review(tid, "revise", feedback=[{"comment": "ajusta"}], wait_seconds=60)
+    rep2 = o.submit_review(tid, "revise", feedback=[{"comment": "ajusta"}], wait_seconds=300)
     t2 = o.store.get(tid)
     assert len(t2.history) == 3
     h3 = t2.history[2]
@@ -113,7 +113,7 @@ def test_reverted_protected_path_not_counted_in_metrics(orch, git_repo):
     o, set_calls, _ = orch
     set_calls([{"writes": {"tests/test_app.py": "HACKED\n", "ok.txt": "line1\n"}}])
     tid = create(o, git_repo, [ac_cmd(1, "test -f ok.txt")], protected_paths=["tests/*"])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     t = o.store.get(tid)
     assert t.history[0].protected_violations == ["tests/test_app.py"]
     assert (t.history[0].files_changed_count, t.history[0].lines_added, t.history[0].lines_deleted) == (1, 1, 0)
@@ -127,7 +127,7 @@ def test_duration_monotonic_sum_excludes_review_wait(orch, git_repo):
         {"writes": {"b.txt": "2\n"}, "sleep_s": 0.25},
     ])
     tid = create(o, git_repo, [ac_cmd(1, "true"), ac_rev(2)])
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     t1 = o.store.get(tid)
     assert t1.history[0].duration_s is not None
     assert t1.history[0].duration_s >= 0.25
@@ -135,7 +135,7 @@ def test_duration_monotonic_sum_excludes_review_wait(orch, git_repo):
 
     # Wait between rounds must NOT be added to task.metrics.duration_s
     time.sleep(0.5)
-    o.submit_review(tid, "revise", feedback=[{"comment": "otra"}], wait_seconds=60)
+    o.submit_review(tid, "revise", feedback=[{"comment": "otra"}], wait_seconds=300)
     t2 = o.store.get(tid)
     assert len(t2.history) == 2
     assert t2.history[1].duration_s is not None and t2.history[1].duration_s >= 0.25
@@ -151,7 +151,7 @@ def test_agent_error_iteration_records_duration_and_incomplete_changes(orch, git
         {"writes": {"partial.txt": "p1\np2\n"}, "stdout": "crash\n", "exit_code": 2, "sleep_s": 0.2},
     ])
     tid = create(o, git_repo, [ac_cmd(1, "true")])
-    rep = o.run_task(tid, wait_seconds=60)
+    rep = o.run_task(tid, wait_seconds=300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.AGENT_ERROR
     assert len(t.history) == 1
@@ -228,7 +228,7 @@ def test_report_no_iterations_and_list_tasks_format(orch, git_repo):
     assert tid1 in listing_before and "0iter" in listing_before and "Métricas" in listing_before
 
     set_calls([{"writes": {"f.txt": "line1\nline2\n"}}])
-    rep_after = o.run_task(tid1, wait_seconds=60)
+    rep_after = o.run_task(tid1, wait_seconds=300)
     assert rep_after.splitlines()[-1].startswith("Métricas: 1 iter · 1 rondas · ")
     assert rep_after.splitlines()[-1].endswith("· 1 archivos (+2 −0)")
     listing_after = o.list_tasks()

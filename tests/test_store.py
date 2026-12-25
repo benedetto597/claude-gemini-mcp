@@ -92,3 +92,17 @@ def test_ids_continue_after_legacy_db_without_ids_table(tmp_path):
     with sqlite3.connect(db) as c:
         c.execute("DROP TABLE ids")
     assert TaskStore(db).next_id() == "T-0003"
+
+
+def test_mark_interrupted_does_not_read_closed_tasks(store):
+    """It runs when a session opens the store: closed tasks (hundreds) must not be loaded into memory."""
+    import sqlite3
+    closed = make_task(store)
+    closed.status = TaskStatus.MERGED
+    store.save(closed)
+    with sqlite3.connect(store.db_path) as c:
+        c.execute("UPDATE tasks SET data='{}' WHERE id=?", (closed.id,))
+    dead = make_task(store, status=TaskStatus.RUNNING)
+    dead.owner_pid = 999_999_9
+    store.save(dead)
+    assert store.mark_interrupted() == [dead.id]

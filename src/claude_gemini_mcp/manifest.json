@@ -1,0 +1,624 @@
+{
+ "instructions": "Delegate implementation to Gemini (Antigravity CLI) as a worker. You are the architect: write a precise spec + acceptance criteria (prefer type 'command'), then create_task → run_task (wait_task while running; retry_task to resume after timeout/error/interruption without losing the worktree) → for independent tasks in parallel: run_task(id, wait_seconds=0) for each, then wait_any (review each as it finishes) or wait_all → read the compact report → get_diff / list_artifacts only for files or multimedia you need → submit_review (approve|revise|reject) → finish_task (ask the user before 'merge').",
+ "resourceTemplates": [
+  {
+   "description": "Full untruncated logs for all rounds and iterations of a task.",
+   "mimeType": "text/plain",
+   "name": "task_log_resource",
+   "uriTemplate": "cgm://tasks/{task_id}/log"
+  },
+  {
+   "description": "Full untruncated diff of a task (or final.diff snapshot once closed).",
+   "mimeType": "text/plain",
+   "name": "task_diff_resource",
+   "uriTemplate": "cgm://tasks/{task_id}/diff"
+  },
+  {
+   "description": "Full untruncated list of multimedia artifacts for a task while its worktree exists.",
+   "mimeType": "text/plain",
+   "name": "task_artifacts_resource",
+   "uriTemplate": "cgm://tasks/{task_id}/artifacts"
+  }
+ ],
+ "resources": [
+  {
+   "description": "Literal text of the active config.toml file, read from disk on each access.",
+   "mimeType": "application/toml",
+   "name": "config_resource",
+   "uri": "cgm://config"
+  }
+ ],
+ "tools": [
+  {
+   "description": "Create a Gemini task in an isolated git worktree/branch (gemini/<id>) from the repo's HEAD.\nseed_files {path: content} are your acceptance tests: committed first and protected from Gemini.\ncopy_untracked (e.g. ['.env']) are copied but never committed. setup_command runs once (e.g. venv + deps).\nmodel overrides config.toml's default for this task; fallback_model is used from iteration 3 onward\nin a round if iterations 1 and 2 both failed command ACs (requires max_inner_iterations >= 3).\nlink_dirs links untracked base-repo directories (e.g. ['node_modules']) into the worktree via\njunction/symlink without copying: None uses config.toml's link_dirs; a list (including []) overrides it.\nWrites inside a linked dir modify the base repo (avoid mutable caches, npm/pip install in setup_command,\nor editable .venv installs that point back to the base repo).",
+   "inputSchema": {
+    "$defs": {
+     "ACSpec": {
+      "properties": {
+       "command": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "description": "Shell command for type=command (Git Bash syntax by default)",
+        "title": "Command"
+       },
+       "description": {
+        "title": "Description",
+        "type": "string"
+       },
+       "id": {
+        "description": "AC-<n>, e.g. AC-1",
+        "title": "Id",
+        "type": "string"
+       },
+       "shell": {
+        "anyOf": [
+         {
+          "enum": [
+           "bash",
+           "powershell",
+           "cmd"
+          ],
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Shell"
+       },
+       "timeout_s": {
+        "default": 300,
+        "title": "Timeout S",
+        "type": "integer"
+       },
+       "type": {
+        "description": "command: verified by exit code 0; review: judged by you",
+        "enum": [
+         "command",
+         "review"
+        ],
+        "title": "Type",
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "description",
+       "type"
+      ],
+      "title": "ACSpec",
+      "type": "object"
+     }
+    },
+    "properties": {
+     "acceptance_criteria": {
+      "items": {
+       "$ref": "#/$defs/ACSpec"
+      },
+      "title": "Acceptance Criteria",
+      "type": "array"
+     },
+     "context_files": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Files"
+     },
+     "copy_untracked": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Copy Untracked"
+     },
+     "fallback_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Fallback Model"
+     },
+     "link_dirs": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Link Dirs"
+     },
+     "max_inner_iterations": {
+      "default": 3,
+      "title": "Max Inner Iterations",
+      "type": "integer"
+     },
+     "max_outer_rounds": {
+      "default": 3,
+      "title": "Max Outer Rounds",
+      "type": "integer"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Model"
+     },
+     "protected_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Protected Paths"
+     },
+     "repo_path": {
+      "title": "Repo Path",
+      "type": "string"
+     },
+     "seed_files": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Seed Files"
+     },
+     "setup_command": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Setup Command"
+     },
+     "spec": {
+      "title": "Spec",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "repo_path",
+     "title",
+     "spec",
+     "acceptance_criteria"
+    ],
+    "title": "create_taskArguments",
+    "type": "object"
+   },
+   "name": "create_task"
+  },
+  {
+   "description": "Start the automatic inner loop (Gemini works → command checks → retry) and wait up to wait_seconds.\nReturns the compact report, or 'running' (then call wait_task). wait_seconds=0 launches it in the\nbackground and returns at once: use it to run several tasks in parallel, then wait_any / wait_all.",
+   "inputSchema": {
+    "properties": {
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_id"
+    ],
+    "title": "run_taskArguments",
+    "type": "object"
+   },
+   "name": "run_task"
+  },
+  {
+   "description": "Resume an interrupted, failed, or timed-out task in its existing worktree and branch\nwithout losing previous commits or partial work. extra_instructions appends additional guidance\nto feedback; reset_budget=True grants a fresh inner-iteration budget within the current round.\nRefuses to run if the task is still active in this or another session.",
+   "inputSchema": {
+    "properties": {
+     "extra_instructions": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Extra Instructions"
+     },
+     "reset_budget": {
+      "default": false,
+      "title": "Reset Budget",
+      "type": "boolean"
+     },
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_id"
+    ],
+    "title": "retry_taskArguments",
+    "type": "object"
+   },
+   "name": "retry_task"
+  },
+  {
+   "description": "Keep waiting for a running task; returns the compact report when it stops.",
+   "inputSchema": {
+    "properties": {
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_id"
+    ],
+    "title": "wait_taskArguments",
+    "type": "object"
+   },
+   "name": "wait_task"
+  },
+  {
+   "description": "Block until at least one of task_ids stops running (checks_passed, checks_failed, agent_error\n— includes timeouts —, interrupted, ...) or wait_seconds elapse. Returns the compact report of every\ntask already stopped plus one status line per task still running. Pass only tasks you have not\nreviewed yet.",
+   "inputSchema": {
+    "properties": {
+     "task_ids": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Task Ids",
+      "type": "array"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_ids"
+    ],
+    "title": "wait_anyArguments",
+    "type": "object"
+   },
+   "name": "wait_any"
+  },
+  {
+   "description": "Block until every task in task_ids stops running or wait_seconds elapse. Returns one status line\nper task; when all stopped, also each compact report (consolidated summary).",
+   "inputSchema": {
+    "properties": {
+     "task_ids": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Task Ids",
+      "type": "array"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_ids"
+    ],
+    "title": "wait_allArguments",
+    "type": "object"
+   },
+   "name": "wait_all"
+  },
+  {
+   "description": "Diff of Gemini's changes (optionally one file). Request only what you need to review.",
+   "inputSchema": {
+    "properties": {
+     "max_lines": {
+      "default": 200,
+      "title": "Max Lines",
+      "type": "integer"
+     },
+     "path": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Path"
+     },
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task_id"
+    ],
+    "title": "get_diffArguments",
+    "type": "object"
+   },
+   "name": "get_diff"
+  },
+  {
+   "description": "Tail of Gemini's raw transcript for one iteration. Use only to diagnose agent_error.",
+   "inputSchema": {
+    "properties": {
+     "iteration": {
+      "title": "Iteration",
+      "type": "integer"
+     },
+     "round": {
+      "title": "Round",
+      "type": "integer"
+     },
+     "tail_lines": {
+      "default": 80,
+      "title": "Tail Lines",
+      "type": "integer"
+     },
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task_id",
+     "round",
+     "iteration"
+    ],
+    "title": "get_logArguments",
+    "type": "object"
+   },
+   "name": "get_log"
+  },
+  {
+   "description": "Your verdict. ac_results marks type=review ACs. approve requires every AC = pass.\nrevise sends feedback to Gemini and runs a new round (returns its report). reject closes the task.",
+   "inputSchema": {
+    "$defs": {
+     "FeedbackItem": {
+      "properties": {
+       "ac_id": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "description": "AC this comment refers to (optional)",
+        "title": "Ac Id"
+       },
+       "comment": {
+        "title": "Comment",
+        "type": "string"
+       }
+      },
+      "required": [
+       "comment"
+      ],
+      "title": "FeedbackItem",
+      "type": "object"
+     }
+    },
+    "properties": {
+     "ac_results": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "enum": [
+          "pass",
+          "fail"
+         ],
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Ac Results"
+     },
+     "extra_rounds": {
+      "default": 0,
+      "title": "Extra Rounds",
+      "type": "integer"
+     },
+     "feedback": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/$defs/FeedbackItem"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Feedback"
+     },
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     },
+     "verdict": {
+      "enum": [
+       "approve",
+       "revise",
+       "reject"
+      ],
+      "title": "Verdict",
+      "type": "string"
+     },
+     "wait_seconds": {
+      "default": 540,
+      "title": "Wait Seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "task_id",
+     "verdict"
+    ],
+    "title": "submit_reviewArguments",
+    "type": "object"
+   },
+   "name": "submit_review"
+  },
+  {
+   "description": "merge: squash into the base branch (approved only; user's tree must be clean). If the base branch\nadvanced, the task is first rebased onto it and its command ACs re-run; on rebase conflicts Gemini gets\nup to 2 special rounds to resolve them (protected/seed files are never touched), else the rebase is\naborted, the worktree restored and the conflicted files reported (status conflict) for your decision.\nauto_resolve_conflicts=False skips Gemini and reports the conflict at once.\nkeep: leave the branch. discard: delete worktree and branch. Ask the user before merge.",
+   "inputSchema": {
+    "properties": {
+     "action": {
+      "enum": [
+       "merge",
+       "keep",
+       "discard"
+      ],
+      "title": "Action",
+      "type": "string"
+     },
+     "auto_resolve_conflicts": {
+      "default": true,
+      "title": "Auto Resolve Conflicts",
+      "type": "boolean"
+     },
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task_id",
+     "action"
+    ],
+    "title": "finish_taskArguments",
+    "type": "object"
+   },
+   "name": "finish_task"
+  },
+  {
+   "description": "Full list of multimedia artifacts (image/video/audio) added or modified by Gemini,\nwith relative path, size, dimensions (when known), and absolute path in the worktree.",
+   "inputSchema": {
+    "properties": {
+     "task_id": {
+      "title": "Task Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task_id"
+    ],
+    "title": "list_artifactsArguments",
+    "type": "object"
+   },
+   "name": "list_artifacts"
+  },
+  {
+   "description": "List tasks (id, status, round, model, fallback, model_used, metrics, title).",
+   "inputSchema": {
+    "properties": {
+     "repo_path": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Repo Path"
+     }
+    },
+    "title": "list_tasksArguments",
+    "type": "object"
+   },
+   "name": "list_tasks"
+  }
+ ]
+}

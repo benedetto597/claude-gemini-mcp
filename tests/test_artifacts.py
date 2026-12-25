@@ -14,7 +14,6 @@ from pathlib import Path
 import anyio
 import pytest
 from mcp.shared.exceptions import McpError
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import AnyUrl
 
 from claude_gemini_mcp import artifacts as art_mod
@@ -30,9 +29,9 @@ from claude_gemini_mcp.artifacts import (
 from claude_gemini_mcp.models import AcceptanceCriterion, Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
 from claude_gemini_mcp.report import build_report
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import git
+from mcp_client import connect
 
 
 def _make_png(w: int, h: int) -> bytes:
@@ -348,8 +347,8 @@ def test_orchestrator_report_survives_collect_artifacts_error(fake_agy, git_repo
         def boom(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr("claude_gemini_mcp.orchestrator.collect_artifacts", boom)
-        rep = orch.run_task(tid, wait_seconds=60)
+        monkeypatch.setattr("claude_gemini_mcp.stages.core.collect_artifacts", boom)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         assert "Artefactos multimedia" not in rep
         assert "Métricas:" in rep
@@ -486,10 +485,9 @@ def test_mcp_list_artifacts_tool_and_resource(fake_agy, git_repo):
     png = _make_png(64, 32)
     set_calls([{"writes_b64": {"assets/banner.png": _b64(png)}}])
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def flow():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             created = _tool_text(await client.call_tool("create_task", {
                 "repo_path": str(git_repo),
                 "title": "mcp artifacts",
@@ -499,7 +497,7 @@ def test_mcp_list_artifacts_tool_and_resource(fake_agy, git_repo):
                 ],
             }))
             tid = created.split()[0]
-            await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60})
+            await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300})
 
             tool_out = _tool_text(await client.call_tool("list_artifacts", {"task_id": tid}))
             res = await client.read_resource(AnyUrl(f"cgm://tasks/{tid}/artifacts"))

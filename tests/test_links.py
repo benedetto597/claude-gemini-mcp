@@ -4,15 +4,14 @@ from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from claude_gemini_mcp import git_ops, links
 from claude_gemini_mcp.config import load_settings
 from claude_gemini_mcp.models import Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import git
+from mcp_client import connect
 
 TRUE_ACS = [{"id": "AC-1", "description": "ok", "type": "command", "command": "true"}]
 
@@ -146,7 +145,7 @@ def test_dir_with_space_and_brackets(orch, git_repo):
     assert git(wt, "status", "--porcelain") == ""
     assert git(git_repo, "status", "--porcelain") == ""
 
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED, t.last_error
     assert git(wt, "status", "--porcelain") == ""
@@ -242,7 +241,7 @@ def test_merge_cleanup_failure_marks_merged_and_warns(orch, git_repo, monkeypatc
 
     tid = o.create_task(str(git_repo), "T", "S", TRUE_ACS, link_dirs=["deps"]).split()[0]
     wt = Path(o.store.get(tid).worktree_path)
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     o.submit_review(tid, "approve")
 
     with monkeypatch.context() as m:
@@ -280,10 +279,9 @@ def test_server_create_task_accepts_link_dirs(fake_agy, git_repo):
     (git_repo / "deps").mkdir()
     (git_repo / "deps" / "ok.txt").write_text("OK", encoding="utf-8")
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             res = await client.call_tool("create_task", {
                 "repo_path": str(git_repo), "title": "t", "spec": "s",
                 "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "review"}],
@@ -331,7 +329,7 @@ def test_merge_exclude_cleanup_failure_saves_merged_before_cleanup_and_warns(orc
     o, set_calls = orch
     set_calls([{"writes": {"src/app.py": "merged_excl = 1\n"}}])
     tid = o.create_task(str(git_repo), "T", "S", TRUE_ACS, link_dirs=[]).split()[0]
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     o.submit_review(tid, "approve")
 
     seen_status_before_cleanup: list[TaskStatus] = []

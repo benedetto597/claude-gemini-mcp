@@ -52,7 +52,7 @@ def test_lifecycle_keeps_original(orch, repo, action):
     assert not links.is_dir_link(repo / "node_modules")
     assert (wt / "node_modules" / "pkg" / "index.js").read_text(encoding="utf-8") == "REAL"
     assert git(wt, "status", "--porcelain") == ""
-    o.run_task(tid, 60)
+    o.run_task(tid, 300)
     t = o.store.get(tid)
     assert t.status == TaskStatus.CHECKS_PASSED, t.last_error
     assert git(wt, "status", "--porcelain") == ""

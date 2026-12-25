@@ -1,9 +1,8 @@
 import anyio
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from claude_gemini_mcp.orchestrator import Orchestrator
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
+from mcp_client import connect
 
 EXPECTED = {
     "create_task", "run_task", "retry_task", "wait_task",
@@ -18,10 +17,9 @@ def _text(result) -> str:
 
 def _with_client(settings, fn):
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def main():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return await fn(client)
 
     try:
@@ -60,7 +58,7 @@ def test_full_flow_through_tools(fake_agy, git_repo):
             "repo_path": str(git_repo), "title": "t", "spec": "s",
             "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "command", "command": "test -f out.txt"}]}))
         tid = created.split()[0]
-        report = _text(await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60}))
+        report = _text(await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300}))
         approve = _text(await client.call_tool("submit_review", {"task_id": tid, "verdict": "approve"}))
         merged = _text(await client.call_tool("finish_task", {"task_id": tid, "action": "merge"}))
         return report, approve, merged

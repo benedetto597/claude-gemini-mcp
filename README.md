@@ -1,7 +1,7 @@
 # claude-gemini-mcp
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![MCP](https://img.shields.io/badge/MCP-FastMCP-informational)
+![MCP](https://img.shields.io/badge/MCP-stdio%20JSON--RPC-informational)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A local MCP server where **Claude Code acts as the architect** (designs, defines acceptance criteria, reviews, approves) and **Gemini acts as the worker** (implements) via **Antigravity CLI (`agy`)** on a Google AI Pro license. Every task runs inside an isolated Git worktree with an autonomous implement-commit-verify loop that saves Claude quota without giving up quality control.
@@ -135,8 +135,10 @@ stateDiagram-v2
 
 | Module | Responsibility |
 | --- | --- |
-| `server.py` | FastMCP stdio server exposing the 12 MCP tools and 4 `cgm://` resources via `anyio.to_thread` |
-| `orchestrator.py` | Task lifecycle (`create`, `run`, `retry`, `wait*`, `submit_review`, `finish_task`), per-repo locking, rebase/conflict integration |
+| `server.py` | Standard-library stdio JSON-RPC server with lazy backend loading, serving `manifest.json` and dispatching tool/resource calls on daemon threads |
+| `api.py` | Pydantic argument schemas, tool/resource registry, input validation, and `manifest.json` generator |
+| `orchestrator.py` | `Orchestrator`: composes the stages below and shuts them down |
+| `stages/` | One module per stage of the task lifecycle: `create`, `wait`, `run` (and `retry`), `review`, `integrate` (rebase/conflicts), `finish`, `inspection` (diffs, logs, resources); `core` holds the shared state and locks |
 | `loop.py` | Inner worker/check loop, model escalation (`resolve_model`), protected-path reversion, and task/iteration metric updates |
 | `worker.py` | Prompt rendering (`prompts/worker.md`, `prompts/resolve.md`), `agy` argv construction, execution, and JSON self-report parsing |
 | `checks.py` | Shell command runner (`bash`, `powershell`, `cmd`) and `command` AC verification |
@@ -153,7 +155,7 @@ stateDiagram-v2
 | Layer | Technology |
 | --- | --- |
 | Language | Python >= 3.11 |
-| MCP server | `mcp` (FastMCP over stdio), `anyio` |
+| MCP server | Standard library (newline-delimited JSON-RPC 2.0 over stdio + `manifest.json`) |
 | Validation & models | Pydantic v2 |
 | Worker agent | Antigravity CLI (`agy`) |
 | Isolation & VCS | Git worktrees, branches, rebase, squash merge |
@@ -381,6 +383,8 @@ Install dev dependencies and run the test suite with `pytest`:
 
 The test suite uses a simulated `agy` runner ([tests/fake_agy.py](tests/fake_agy.py)) so it consumes zero quota. It covers models, configuration, SQLite persistence, Git worktrees, process management, acceptance checks, inner loop, protected paths, model routing, `link_dirs`, `retry_task`, parallel waits, rebase/conflict merging, multimedia artifacts, metrics, MCP resources, and an end-to-end test over the real stdio transport ([tests/test_stdio.py](tests/test_stdio.py)).
 
+GitHub Actions runs `pytest -m "not slow"` on Windows with Python 3.11 and 3.13. Tests marked `slow` chain many Git and shell processes; run the whole suite locally before merging. Test files are independent, so several `pytest` processes can each take some of them at the same time.
+
 **Verified real run** (2026-11-30, Windows 11, `agy` 1.5.20, Google AI Pro account, default `-p` flags): a *fizzbuzz* task with a seeded acceptance test and a `review` AC was implemented by Gemini in 1 iteration (~110 s), passed `AC-1`, returned a 460-character report, and squash-merged cleanly into `main` with worktree and branch cleanup. With `agy` 1.5.20, the default `-p` argument runs edits and commands non-interactively; add `"--sandbox"` to `agy_args` for stricter isolation.
 
 ## Project structure
@@ -389,8 +393,11 @@ The test suite uses a simulated `agy` runner ([tests/fake_agy.py](tests/fake_agy
 claude-gemini-mcp/
 ├── src/claude_gemini_mcp/
 │   ├── __main__.py        module entry point (`python -m claude_gemini_mcp`)
-│   ├── server.py          FastMCP stdio server (12 tools, 4 cgm:// resources)
-│   ├── orchestrator.py    task lifecycle, parallel waits, rebase/merge coordination
+│   ├── server.py          stdlib stdio JSON-RPC server with lazy backend loading
+│   ├── api.py             Pydantic tool schemas, dispatch registry, and manifest builder
+│   ├── manifest.json      pre-generated MCP tool and resource manifest
+│   ├── orchestrator.py    composes the lifecycle stages
+│   ├── stages/            core, create, wait, run, review, integrate, finish, inspection
 │   ├── loop.py            inner worker/check loop, model escalation, protected-path revert
 │   ├── worker.py          prompt rendering, agy invocation, JSON self-report parser
 │   ├── checks.py          shell runner and command AC evaluation

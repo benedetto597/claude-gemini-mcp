@@ -1,9 +1,16 @@
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from claude_gemini_mcp.config import Settings
+
+# Server subprocesses must import this checkout too (pytest's `pythonpath` only covers this process),
+# even when the venv has an editable install pointing at another worktree.
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (_SRC, os.environ.get("PYTHONPATH")) if p)
 
 
 @pytest.fixture
@@ -17,10 +24,10 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-@pytest.fixture
-def git_repo(tmp_path) -> Path:
-    """Repo in a path containing a space, branch main, one commit."""
-    repo = tmp_path / "my repo"
+@pytest.fixture(scope="session")
+def _repo_template(tmp_path_factory) -> Path:
+    """Built once: every test copies it instead of paying six git processes."""
+    repo = tmp_path_factory.mktemp("template") / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.name", "Test User")
@@ -32,6 +39,16 @@ def git_repo(tmp_path) -> Path:
     (repo / "tests" / "test_app.py").write_text("ORIGINAL\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
+    shutil.rmtree(repo / ".git" / "hooks", ignore_errors=True)  # samples: only slow the copy down
+    return repo
+
+
+@pytest.fixture
+def git_repo(tmp_path, _repo_template) -> Path:
+    """Repo in a path containing a space, branch main, one commit."""
+    repo = tmp_path / "my repo"
+    shutil.copytree(_repo_template, repo)
+    git(repo, "update-index", "-q", "--refresh")  # copied files have new timestamps
     return repo
 
 

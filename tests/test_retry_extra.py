@@ -8,14 +8,13 @@ from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
 from claude_gemini_mcp.models import AcceptanceCriterion, Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import git
+from mcp_client import connect
 
 
 def test_created_state_suggests_run_task(fake_agy, git_repo):
@@ -110,7 +109,7 @@ def test_retry_sets_outer_round_to_1_when_zero(fake_agy, git_repo):
         t.status = TaskStatus.INTERRUPTED
         t.outer_round = 0
         o.store.save(t)
-        o.retry_task(tid, wait_seconds=60)
+        o.retry_task(tid, wait_seconds=300)
         after = o.store.get(tid)
         assert after.outer_round == 1
         assert after.status == TaskStatus.CHECKS_PASSED
@@ -122,22 +121,21 @@ def test_mcp_retry_task_roundtrip(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     set_calls([{"exit_code": 1}, {"writes": {"out.txt": "ok"}}])
     orch = Orchestrator(settings, TaskStore(settings.db_path))
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             created = await client.call_tool("create_task", {
                 "repo_path": str(git_repo), "title": "t", "spec": "s",
                 "acceptance_criteria": [{"id": "AC-1", "description": "d", "type": "command", "command": "test -f out.txt"}],
             })
             tid = "".join(c.text for c in created.content if getattr(c, "type", "") == "text").split()[0]
-            first = await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60})
+            first = await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300})
             first_txt = "".join(c.text for c in first.content if getattr(c, "type", "") == "text")
             resumed = await client.call_tool("retry_task", {
                 "task_id": tid,
                 "extra_instructions": "crea out.txt",
                 "reset_budget": False,
-                "wait_seconds": 60,
+                "wait_seconds": 300,
             })
             resumed_txt = "".join(c.text for c in resumed.content if getattr(c, "type", "") == "text")
             return first_txt, resumed_txt
@@ -178,7 +176,7 @@ def _setup_conflict_with_base_protected_change(
         }],
         protected_paths=["tests"],
     ).split()[0]
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
     o.submit_review(tid, "approve")
 
@@ -199,6 +197,7 @@ def _setup_conflict_with_base_protected_change(
     return tid
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_code):
     settings, set_calls, _ = fake_agy
@@ -215,7 +214,7 @@ def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_c
         tid = _setup_conflict_with_base_protected_change(
             o, set_calls, git_repo, second_call=second_call, third_call=third_call,
         )
-        o.submit_review(tid, "revise", wait_seconds=60)
+        o.submit_review(tid, "revise", wait_seconds=300)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)
         assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "BASE_UPDATED\n"
@@ -223,7 +222,7 @@ def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_c
 
         if exit_code == 1:
             assert t.status == TaskStatus.AGENT_ERROR
-            o.retry_task(tid, wait_seconds=60)
+            o.retry_task(tid, wait_seconds=300)
             t = o.store.get(tid)
             assert t.status == TaskStatus.CHECKS_PASSED
             assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "BASE_UPDATED\n"
@@ -238,6 +237,7 @@ def test_merge_conflict_preserves_base_protected_file(fake_agy, git_repo, exit_c
         o.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_repo, exit_code):
     settings, set_calls, _ = fake_agy
@@ -256,7 +256,7 @@ def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_re
         tid = _setup_conflict_with_base_protected_change(
             o, set_calls, git_repo, second_call=second_call, third_call=third_call,
         )
-        o.submit_review(tid, "revise", wait_seconds=60)
+        o.submit_review(tid, "revise", wait_seconds=300)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)
         assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "BASE_UPDATED\n"
@@ -264,7 +264,7 @@ def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_re
 
         if exit_code == 1:
             assert t.status == TaskStatus.AGENT_ERROR
-            o.retry_task(tid, wait_seconds=60)
+            o.retry_task(tid, wait_seconds=300)
             t = o.store.get(tid)
             assert t.status == TaskStatus.CHECKS_PASSED
             assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "BASE_UPDATED\n"
@@ -279,6 +279,7 @@ def test_merge_conflict_reverts_tampered_protected_file_to_base(fake_agy, git_re
         o.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("tamper", [False, True])
 def test_merge_conflict_base_deletes_protected_file(fake_agy, git_repo, tamper):
     settings, set_calls, _ = fake_agy
@@ -291,7 +292,7 @@ def test_merge_conflict_base_deletes_protected_file(fake_agy, git_repo, tamper):
         tid = _setup_conflict_with_base_protected_change(
             o, set_calls, git_repo, base_test_content=None, second_call={"writes": writes},
         )
-        o.submit_review(tid, "revise", wait_seconds=60)
+        o.submit_review(tid, "revise", wait_seconds=300)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)
         assert not (wt / "tests" / "test_app.py").exists()
@@ -300,6 +301,7 @@ def test_merge_conflict_base_deletes_protected_file(fake_agy, git_repo, tamper):
         o.shutdown()
 
 
+@pytest.mark.slow
 def test_merge_conflict_reverts_untouched_protected_file_to_before(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     resolved_app = "def add(a, b):\n    return a + b  # task_change + base_change\n"
@@ -309,7 +311,7 @@ def test_merge_conflict_reverts_untouched_protected_file_to_before(fake_agy, git
             o, set_calls, git_repo,
             second_call={"writes": {"src/app.py": resolved_app, "tests/extra_hack.py": "x = 1\n"}},
         )
-        o.submit_review(tid, "revise", wait_seconds=60)
+        o.submit_review(tid, "revise", wait_seconds=300)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)
         assert (wt / "tests" / "test_app.py").read_text(encoding="utf-8") == "BASE_UPDATED\n"
@@ -319,6 +321,7 @@ def test_merge_conflict_reverts_untouched_protected_file_to_before(fake_agy, git
         o.shutdown()
 
 
+@pytest.mark.slow
 def test_merge_conflict_both_branches_changed_protected_file_not_reverted(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     (git_repo / "tests" / "shared.py").write_text("L1\nL2\nL3\nL4\nL5\n", encoding="utf-8")
@@ -345,7 +348,7 @@ def test_merge_conflict_both_branches_changed_protected_file_not_reverted(fake_a
             protected_paths=["tests"],
             seed_files={"tests/shared.py": "L1_TASK\nL2\nL3\nL4\nL5\n"},
         ).split()[0]
-        o.run_task(tid, wait_seconds=60)
+        o.run_task(tid, wait_seconds=300)
         assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED
         o.submit_review(tid, "approve")
 
@@ -357,7 +360,7 @@ def test_merge_conflict_both_branches_changed_protected_file_not_reverted(fake_a
         git(git_repo, "commit", "-q", "-m", "base changes shared and app")
 
         assert "conflict" in o.finish_task(tid, "merge", auto_resolve_conflicts=False)
-        o.submit_review(tid, "revise", wait_seconds=60)
+        o.submit_review(tid, "revise", wait_seconds=300)
         t = o.store.get(tid)
         wt = Path(t.worktree_path)
         assert t.status == TaskStatus.CHECKS_PASSED

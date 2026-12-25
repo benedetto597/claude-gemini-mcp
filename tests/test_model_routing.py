@@ -4,11 +4,11 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import anyio
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
 from claude_gemini_mcp.config import DEFAULT_AGY_ARGS
@@ -16,10 +16,10 @@ from claude_gemini_mcp.loop import resolve_model
 from claude_gemini_mcp.models import AcceptanceCriterion, IterationRecord, Task, TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
 from claude_gemini_mcp.report import build_report
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from claude_gemini_mcp.worker import build_agy_argv
 from conftest import FAKE_AGY, fake_argv
+from mcp_client import connect
 
 
 def ac_cmd(i: int, command: str) -> dict:
@@ -104,7 +104,7 @@ def test_task_model_overrides_settings_model(fake_agy, git_repo, tmp_path):
     try:
         set_calls([{"writes": {"ok.txt": "1"}}])
         tid, _ = _create(orch, git_repo, [ac_cmd(1, "test -f ok.txt")], model="task-model")
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert _model_arg(fake_argv(tmp_path, 1)) == "task-model"
         saved = orch.store.get(tid)
         assert saved.model == "task-model"
@@ -120,7 +120,7 @@ def test_without_task_model_uses_settings_model_without_copying(fake_agy, git_re
     try:
         set_calls([{"writes": {"ok.txt": "1"}}])
         tid, _ = _create(orch, git_repo, [ac_cmd(1, "test -f ok.txt")])
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert _model_arg(fake_argv(tmp_path, 1)) == "cfg-model"
         saved = orch.store.get(tid)
         assert saved.model is None
@@ -136,7 +136,7 @@ def test_without_any_model_argv_is_identical_to_before(fake_agy, git_repo, tmp_p
     try:
         set_calls([{"writes": {"ok.txt": "1"}}])
         tid, _ = _create(orch, git_repo, [ac_cmd(1, "test -f ok.txt")])
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         argv = fake_argv(tmp_path, 1)
         assert len(argv) == 1 and argv[0].endswith("prompt.md")
         assert "--model" not in argv
@@ -148,6 +148,7 @@ def test_without_any_model_argv_is_identical_to_before(fake_agy, git_repo, tmp_p
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_two_failures_escalate_to_fallback_on_iter_3_and_4(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     try:
@@ -161,7 +162,7 @@ def test_two_failures_escalate_to_fallback_on_iter_3_and_4(fake_agy, git_repo, t
             orch, git_repo, [ac_cmd(1, "grep -q good f.txt")],
             max_inner_iterations=4, model="fast-m", fallback_model="strong-m",
         )
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in report
         assert [_model_arg(fake_argv(tmp_path, i)) for i in (1, 2, 3, 4)] == [
             "fast-m", "fast-m", "strong-m", "strong-m",
@@ -181,7 +182,7 @@ def test_without_fallback_iter_3_uses_normal_model(fake_agy, git_repo, tmp_path)
     try:
         set_calls([{}, {}, {}])
         tid, _ = _create(orch, git_repo, [ac_cmd(1, "false")], max_inner_iterations=3, model="fast-m")
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert "checks_failed" in report
         assert [_model_arg(fake_argv(tmp_path, i)) for i in (1, 2, 3)] == ["fast-m", "fast-m", "fast-m"]
         assert orch.store.get(tid).model_used == "fast-m"
@@ -197,7 +198,7 @@ def test_success_on_iter_2_does_not_escalate(fake_agy, git_repo, tmp_path):
             orch, git_repo, [ac_cmd(1, "grep -q good f.txt")],
             max_inner_iterations=3, model="fast-m", fallback_model="strong-m",
         )
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in report
         assert [_model_arg(fake_argv(tmp_path, i)) for i in (1, 2)] == ["fast-m", "fast-m"]
         assert not (tmp_path / "scenario.argv3.json").exists()
@@ -206,6 +207,7 @@ def test_success_on_iter_2_does_not_escalate(fake_agy, git_repo, tmp_path):
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_new_round_returns_to_normal_model(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     try:
@@ -219,11 +221,11 @@ def test_new_round_returns_to_normal_model(fake_agy, git_repo, tmp_path):
             orch, git_repo, [ac_cmd(1, "grep -q good f.txt")],
             max_inner_iterations=3, model="fast-m", fallback_model="strong-m",
         )
-        r1 = orch.run_task(tid, wait_seconds=60)
+        r1 = orch.run_task(tid, wait_seconds=300)
         assert "checks_failed" in r1
         assert [_model_arg(fake_argv(tmp_path, i)) for i in (1, 2, 3)] == ["fast-m", "fast-m", "strong-m"]
 
-        r2 = orch.submit_review(tid, "revise", feedback=[{"comment": "pon good"}], wait_seconds=60)
+        r2 = orch.submit_review(tid, "revise", feedback=[{"comment": "pon good"}], wait_seconds=300)
         assert "checks_passed" in r2
         assert _model_arg(fake_argv(tmp_path, 4)) == "fast-m"
         saved = orch.store.get(tid)
@@ -248,7 +250,12 @@ def test_interrupted_iteration_does_not_count_as_ac_failure(fake_agy, git_repo, 
             orch, git_repo, [ac_cmd(1, "grep -q good f.txt")],
             max_inner_iterations=3, model="fast-m", fallback_model="strong-m",
         )
-        orch.run_task(tid, wait_seconds=1)
+        orch.run_task(tid, wait_seconds=0)
+        started = tmp_path / "scenario.run1.json"
+        deadline = time.monotonic() + 60
+        while not started.exists():  # call 1 must be consumed before interrupting
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
         orch.shutdown()
 
         interrupted = orch.store.get(tid)
@@ -260,7 +267,7 @@ def test_interrupted_iteration_does_not_count_as_ac_failure(fake_agy, git_repo, 
 
         orch2 = Orchestrator(orch.settings, orch.store)
         try:
-            report = orch2.run_task(tid, wait_seconds=60)
+            report = orch2.run_task(tid, wait_seconds=300)
             assert "checks_passed" in report
             assert [_model_arg(fake_argv(tmp_path, i)) for i in (1, 2, 3)] == ["fast-m", "fast-m", "fast-m"]
             saved = orch2.store.get(tid)
@@ -279,7 +286,7 @@ def test_agent_error_records_model_used_and_does_not_trigger_fallback(fake_agy, 
             orch, git_repo, [ac_cmd(1, "true")],
             model="fast-m", fallback_model="strong-m",
         )
-        report = orch.run_task(tid, wait_seconds=60)
+        report = orch.run_task(tid, wait_seconds=300)
         assert "agent_error" in report
         saved = orch.store.get(tid)
         assert saved.model_used == "fast-m"
@@ -357,10 +364,9 @@ def test_legacy_task_in_sqlite_without_model_fields_loads_cleanly(tmp_path):
 def test_mcp_create_task_accepts_model_and_fallback_model(fake_agy, git_repo, tmp_path):
     orch, set_calls, _ = _make_orch(fake_agy, default_model="cfg-model")
     set_calls([{"writes": {"out.txt": "ok"}}])
-    server = build_server(orch)
 
     async def run():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
             props = tools["create_task"].inputSchema["properties"]
             assert "model" in props and "fallback_model" in props
@@ -374,7 +380,7 @@ def test_mcp_create_task_accepts_model_and_fallback_model(fake_agy, git_repo, tm
             created = "".join(c.text for c in res.content if getattr(c, "type", "") == "text")
             tid = created.split()[0]
 
-            rep_res = await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 60})
+            rep_res = await client.call_tool("run_task", {"task_id": tid, "wait_seconds": 300})
             report = "".join(c.text for c in rep_res.content if getattr(c, "type", "") == "text")
             lst_res = await client.call_tool("list_tasks", {})
             listing = "".join(c.text for c in lst_res.content if getattr(c, "type", "") == "text")

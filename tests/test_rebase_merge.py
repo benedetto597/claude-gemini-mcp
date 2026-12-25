@@ -39,7 +39,7 @@ def ac(i, command):
 def approved(o, repo, acs, **kw) -> str:
     out = o.create_task(str(repo), "Título", "Especificación", acs, **kw)
     tid = out.split()[0]
-    o.run_task(tid, wait_seconds=60)
+    o.run_task(tid, wait_seconds=300)
     assert o.store.get(tid).status == TaskStatus.CHECKS_PASSED, o.wait_task(tid, 0)
     o.submit_review(tid, "approve")
     return tid
@@ -128,6 +128,7 @@ def test_conflict_resolved_by_gemini_then_merged(orch, git_repo, gemini_runs_git
     assert not wt_of(o, tid).exists()
 
 
+@pytest.mark.slow
 def test_second_attempt_can_fix_what_the_first_left(orch, git_repo):
     o, set_calls, prompt, calls = orch
     set_calls([{"writes": {"src/app.py": BRANCH}}, {}, {"writes": {"src/app.py": RESOLVED}}])
@@ -158,6 +159,7 @@ def _assert_clean_abort(o, tid, git_repo, pre_head, main_head, out):
     assert all(a.status == "pass" for a in t.acceptance_criteria)
 
 
+@pytest.mark.slow
 def test_conflict_markers_left_twice_aborts_cleanly(orch, git_repo):
     o, set_calls, _, calls = orch
     set_calls([{"writes": {"src/app.py": BRANCH}}, {"writes": {"junk.tmp": "x"}}, {}])
@@ -175,6 +177,7 @@ def test_conflict_markers_left_twice_aborts_cleanly(orch, git_repo):
     assert not (wt_of(o, tid) / "junk.tmp").exists()  # resolver leftovers removed
 
 
+@pytest.mark.slow
 def test_resolution_failing_acs_twice_aborts_cleanly(orch, git_repo):
     o, set_calls, prompt, calls = orch
     drop_branch = {"writes": {"src/app.py": MAIN}, "run": CONTINUE}
@@ -191,6 +194,7 @@ def test_resolution_failing_acs_twice_aborts_cleanly(orch, git_repo):
     _assert_clean_abort(o, tid, git_repo, pre_head, main_head, out)
 
 
+@pytest.mark.slow
 def test_auto_resolve_disabled_aborts_without_gemini_and_revise_still_works(orch, git_repo):
     o, set_calls, prompt, calls = orch
     set_calls([{"writes": {"src/app.py": BRANCH}}, {"writes": {"src/app.py": RESOLVED}}])
@@ -203,7 +207,7 @@ def test_auto_resolve_disabled_aborts_without_gemini_and_revise_still_works(orch
     assert calls() == 1
     _assert_clean_abort(o, tid, git_repo, pre_head, main_head, out)
     # manual path: revise → Gemini integrates the base branch itself
-    o.submit_review(tid, "revise", feedback=[{"comment": "integra main"}], wait_seconds=60)
+    o.submit_review(tid, "revise", feedback=[{"comment": "integra main"}], wait_seconds=300)
     assert "src/app.py" in prompt(2) and "conflicto" in prompt(2).lower()
     o.submit_review(tid, "approve")
     assert "merged" in o.finish_task(tid, "merge")

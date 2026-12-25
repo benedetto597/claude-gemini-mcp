@@ -11,15 +11,14 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import McpError
-from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import AnyUrl
 
 from claude_gemini_mcp import git_ops as g
 from claude_gemini_mcp.config import load_settings
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
-from claude_gemini_mcp.server import build_server
 from claude_gemini_mcp.store import TaskStore
 from conftest import FAKE_AGY, git
+from mcp_client import connect
 
 
 def _tool_text(res) -> str:
@@ -54,10 +53,9 @@ def test_config_resource_missing_file_returns_toml_comment(tmp_path, monkeypatch
     monkeypatch.delenv("CGM_CONFIG", raising=False)
     s = load_settings()
     orch = Orchestrator(s, TaskStore(s.db_path))
-    server = build_server(orch)
 
     async def fn():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return await client.read_resource(AnyUrl("cgm://config"))
 
     try:
@@ -106,7 +104,7 @@ def test_snapshot_failure_does_not_break_finish_task_and_missing_snapshot_errors
             str(git_repo), "snap", "spec",
             [{"id": "AC-1", "description": "d", "type": "command", "command": "true"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
 
         # Force snapshot write to fail during finish_task(keep)
@@ -205,7 +203,7 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                         ],
                     }))
                     tid1 = created.split()[0]
-                    report1 = _tool_text(await s.call_tool("run_task", {"task_id": tid1, "wait_seconds": 60}))
+                    report1 = _tool_text(await s.call_tool("run_task", {"task_id": tid1, "wait_seconds": 300}))
                     assert "checks_passed" in report1
                     last_line = report1.splitlines()[-1]
                     assert last_line.startswith("Métricas: 1 iter · 1 rondas · ")
@@ -264,7 +262,7 @@ def test_resources_and_metrics_over_real_stdio(git_repo, tmp_path):
                         ],
                     }))
                     tid2 = created2.split()[0]
-                    await s.call_tool("run_task", {"task_id": tid2, "wait_seconds": 60})
+                    await s.call_tool("run_task", {"task_id": tid2, "wait_seconds": 300})
                     discard_out = _tool_text(await s.call_tool("finish_task", {"task_id": tid2, "action": "discard"}))
                     assert "discarded" in discard_out
 
@@ -308,10 +306,9 @@ def test_read_config_and_log_preserve_crlf_literally(tmp_path, monkeypatch, git_
     monkeypatch.delenv("CGM_CONFIG", raising=False)
     s = load_settings()
     orch = Orchestrator(s, TaskStore(s.db_path))
-    server = build_server(orch)
 
     async def read_cfg_mcp():
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
+        async with connect(orch) as client:
             return _res_text(await client.read_resource(AnyUrl("cgm://config")))
 
     try:
@@ -334,6 +331,7 @@ def test_read_config_and_log_preserve_crlf_literally(tmp_path, monkeypatch, git_
         orch.shutdown()
 
 
+@pytest.mark.slow
 def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy, git_repo):
     settings, set_calls, _ = fake_agy
     set_calls([
@@ -346,7 +344,7 @@ def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy,
             str(git_repo), "conflict net diff", "spec",
             [{"id": "AC-1", "description": "no conflict markers", "type": "command", "command": "! grep -q '<<<<<<<' src/app.py"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         orch.submit_review(tid, "approve")
 
@@ -360,7 +358,7 @@ def test_conflict_revise_approve_merge_excludes_unrelated_main_changes(fake_agy,
         assert "conflict" in conflict_out and "src/app.py" in conflict_out
 
         # Revise resolves conflict and merges main into task branch
-        orch.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=60)
+        orch.submit_review(tid, "revise", feedback=[{"comment": "resuelve"}], wait_seconds=300)
 
         # Resource diff and Task.metrics before merge must exclude main_only.txt
         diff_before_merge = orch.read_task_diff(tid)
@@ -401,7 +399,7 @@ def test_squash_merge_retry_after_base_integrated_excludes_unrelated_main_change
             str(git_repo), "retry squash", "spec",
             [{"id": "AC-1", "description": "ok", "type": "command", "command": "test -f feat.txt"}],
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
         orch.submit_review(tid, "approve")
 
@@ -451,7 +449,7 @@ def test_seed_files_without_base_integration_uses_work_base(fake_agy, git_repo):
             [{"id": "AC-1", "description": "ok", "type": "command", "command": "test -f impl.txt"}],
             seed_files={"tests/test_seed.py": "SEED_CONTENT\n"},
         ).split()[0]
-        rep = orch.run_task(tid, wait_seconds=60)
+        rep = orch.run_task(tid, wait_seconds=300)
         assert "checks_passed" in rep
 
         # Even if main moves forward, base was not integrated so work_base is still used

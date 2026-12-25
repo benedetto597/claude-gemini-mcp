@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -544,6 +546,78 @@ def remove_exclude_block(repo: Path, task_id: str) -> None:
             _atomic_write_bytes(exclude_path, updated)
 
 
+def _long_path(path: Path) -> str:
+    raw = os.path.abspath(path)
+    if sys.platform != "win32" or raw.startswith("\\\\?\\"):
+        return raw
+    if raw.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + raw[2:]
+    return "\\\\?\\" + raw
+
+
+def _strip_long_prefix(path: str) -> str:
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
+def _has_contents(path: Path) -> bool:
+    try:
+        with os.scandir(_long_path(path)) as it:
+            return any(True for _ in it)
+    except OSError:
+        return False
+
+
+def _first_remaining(path: Path) -> str:
+    target = _long_path(path)
+    first_dir: str | None = None
+    for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+        if filenames:
+            return _strip_long_prefix(os.path.join(dirpath, filenames[0]))
+        if first_dir is None and dirnames:
+            first_dir = _strip_long_prefix(os.path.join(dirpath, dirnames[0]))
+    return first_dir or str(path)
+
+
+def _rmtree_worktree(wt: Path) -> str | None:
+    """Force-delete wt via \\\\?\\ on Windows without following links; return first undeleted path."""
+    target = _long_path(wt)
+    if not os.path.exists(target) or links.is_dir_link(Path(target)):
+        return None
+    root_clean = _strip_long_prefix(target)
+    first_file: str | None = None
+    first_any: str | None = None
+
+    def _on_error(func, path: str, _exc) -> None:
+        nonlocal first_file, first_any
+        try:
+            if not links.is_dir_link(Path(path)):
+                if sys.platform == "win32":
+                    os.chmod(path, stat.S_IWRITE)
+                else:
+                    mode = os.lstat(path).st_mode
+                    os.chmod(path, mode | stat.S_IWUSR | (stat.S_IXUSR if stat.S_ISDIR(mode) else 0))
+            func(path)
+            return
+        except OSError:
+            pass
+        clean = _strip_long_prefix(path)
+        if clean != root_clean:
+            if first_any is None:
+                first_any = clean
+            if first_file is None and func is not os.rmdir:
+                first_file = clean
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(target, onexc=_on_error)
+    else:
+        shutil.rmtree(target, onerror=_on_error)
+    return first_file or first_any
+
+
 def remove_worktree(
     repo: Path,
     worktree: Path,
@@ -561,8 +635,21 @@ def remove_worktree(
                 raise GitError(f"no se pudo quitar el enlace '{rel}' en {wt}: {exc}") from exc
             if links.is_dir_link(target):
                 raise GitError(f"el enlace '{rel}' sigue activo en {wt}; se aborta la eliminación del worktree")
+    first_failed: str | None = None
     if wt.exists():
-        _run(["worktree", "remove", "--force", str(wt)], repo, check=False)
+        # On Windows `git worktree remove` follows junctions and deletes the files they point to, even outside
+        # the worktree; it also stops at paths over MAX_PATH. Never call it there.
+        if sys.platform != "win32":
+            _run(["worktree", "remove", "--force", str(wt)], repo, check=False)
+        if wt.exists():
+            first_failed = _rmtree_worktree(wt)
     _run(["worktree", "prune"], repo, check=False)
     if delete_branch:
         _run(["branch", "-D", branch], repo, check=False)
+    try:
+        wt.parent.rmdir()  # per-repo folder: only succeeds when this was its last worktree
+    except OSError:
+        pass
+    if not links.is_dir_link(wt) and _has_contents(wt):
+        blocker = first_failed or _first_remaining(wt)
+        raise GitError(f"no se pudo eliminar el worktree {wt}: sigue bloqueado {blocker}")

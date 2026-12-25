@@ -180,3 +180,14 @@ def test_net_base_with_seed_merged_base_and_errors(git_repo, wt, tmp_path):
     # Any git error falls back to work_base
     assert g.net_base(wt, work_base, "nonexistent-branch-xyz") == work_base
     assert g.net_base(tmp_path, work_base, "main") == work_base
+
+
+def test_repo_folder_goes_with_its_last_worktree(git_repo, tmp_path):
+    folder = tmp_path / "worktrees" / "my_repo"
+    base = g.head_commit(git_repo)
+    for tid in ("T-0001", "T-0002"):
+        g.create_worktree(git_repo, folder / tid, f"gemini/{tid}", base)
+    g.remove_worktree(git_repo, folder / "T-0001", "gemini/T-0001", delete_branch=True)
+    assert (folder / "T-0002" / "src" / "app.py").is_file(), "another task is still open"
+    g.remove_worktree(git_repo, folder / "T-0002", "gemini/T-0002", delete_branch=True)
+    assert not folder.exists() and folder.parent.is_dir()
