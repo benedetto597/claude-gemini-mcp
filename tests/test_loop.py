@@ -96,6 +96,18 @@ def test_agent_missing_binary_agent_error(setup):
     t = run_inner_loop(t, s, store)
     assert t.status == TaskStatus.AGENT_ERROR
     assert "agy no encontrado" in t.last_error
+    assert t.history[0].commit is None
+
+
+def test_incomplete_iteration_records_the_commit_of_its_partial_work(setup):
+    settings, set_calls, _, store, make = setup
+    t = make([cmd("AC-1", "true")])
+    set_calls([{"writes": {"parcial.txt": "x"}, "exit_code": 1}])
+    t = run_inner_loop(t, settings, store)
+    wt = g.Path(t.worktree_path)
+    assert t.status == TaskStatus.AGENT_ERROR
+    assert t.history[0].commit == g.head_commit(wt)
+    assert g.files_in_commit(wt, t.history[0].commit) == ["parcial.txt"]
 
 
 def test_review_only_task_passes_after_one_iteration(setup):
