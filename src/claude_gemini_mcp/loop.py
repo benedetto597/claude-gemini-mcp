@@ -170,7 +170,7 @@ def run_inner_loop(
             )
             f_count, l_add, l_del = _safe_diff_counts(wt, before, after)
             task.history.append(IterationRecord(
-                round=rnd, iteration=i, commit=None, agent_ok=False,
+                round=rnd, iteration=i, commit=after if after != before else None, agent_ok=False,
                 summary=res.summary or ("interrumpida" if should_stop() else ""),
                 protected_violations=violations,
                 open_questions=res.open_questions,

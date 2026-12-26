@@ -1,9 +1,10 @@
 import sys
+import threading
 import time
 
 import pytest
 
-from claude_gemini_mcp import checks
+from claude_gemini_mcp import checks, proc
 from claude_gemini_mcp.models import AcceptanceCriterion
 from claude_gemini_mcp.proc import run_process
 
@@ -76,6 +77,37 @@ def test_run_process_stdin_and_log(tmp_path):
                     stdin_text="abc", log_path=log)
     assert r.ok and "ABC" in r.output
     assert "ABC" in log.read_text(encoding="utf-8")
+
+
+def test_late_output_of_a_background_process_is_drained_and_ignored(tmp_path, monkeypatch):
+    """The command ends, but something it started keeps its output open and writes later."""
+    crashes = []
+    monkeypatch.setattr(threading, "excepthook", crashes.append)
+    monkeypatch.setattr(proc, "READER_GRACE_S", 1)
+    go, done, log = tmp_path / "go", tmp_path / "done", tmp_path / "out.log"
+    background = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "deadline = time.monotonic() + 60\n"
+        f"while not Path({str(go)!r}).exists() and time.monotonic() < deadline: time.sleep(0.05)\n"
+        "for _ in range(5000): print('tarde ' * 20)\n"  # far more than a pipe holds
+        "sys.stdout.flush()\n"
+        f"Path({str(done)!r}).write_text('ok')\n"
+    )
+    command = (
+        "import subprocess, sys\n"
+        "print('a tiempo', flush=True)\n"
+        f"subprocess.Popen([sys.executable, '-c', {background!r}], stdout=sys.stdout, stderr=sys.stdout)\n"
+    )
+    r = run_process([sys.executable, "-c", command], tmp_path, 60, log_path=log)
+    assert r.ok and r.output == "a tiempo\n"
+    go.touch()
+    deadline = time.monotonic() + 20
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done.exists(), "nobody read its output: it broke or got stuck writing"
+    assert crashes == []
+    assert log.read_text(encoding="utf-8") == "a tiempo\n"
 
 
 def test_bash_runs_in_cwd(tmp_path):

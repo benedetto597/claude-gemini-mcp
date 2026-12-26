@@ -80,6 +80,20 @@ def test_protected_violation_restored(setup):
     assert g.is_clean(g.Path(wt))
 
 
+def test_protected_violation_with_accents_restored(setup):
+    settings, set_calls, _, store, make = setup
+    t = make([cmd("AC-1", "true")], protected=["tests"], max_inner=1)
+    wt = g.Path(t.worktree_path)
+    (wt / "tests" / "año.txt").write_text("ORIGINAL\n", encoding="utf-8")
+    g.commit_all(wt, "seed")
+    set_calls([{"writes": {"tests/año.txt": "HACKED\n", "tests/ñandú.txt": "NEW\n"}}])
+    t = run_inner_loop(t, settings, store)
+    assert (wt / "tests" / "año.txt").read_text(encoding="utf-8") == "ORIGINAL\n"
+    assert not (wt / "tests" / "ñandú.txt").exists()
+    assert sorted(t.history[0].protected_violations) == ["tests/año.txt", "tests/ñandú.txt"]
+    assert g.is_clean(wt)
+
+
 def test_no_changes_iteration_commit_none(setup):
     settings, set_calls, _, store, make = setup
     t = make([cmd("AC-1", "true")])
@@ -96,6 +110,18 @@ def test_agent_missing_binary_agent_error(setup):
     t = run_inner_loop(t, s, store)
     assert t.status == TaskStatus.AGENT_ERROR
     assert "agy no encontrado" in t.last_error
+    assert t.history[0].commit is None
+
+
+def test_incomplete_iteration_records_the_commit_of_its_partial_work(setup):
+    settings, set_calls, _, store, make = setup
+    t = make([cmd("AC-1", "true")])
+    set_calls([{"writes": {"parcial.txt": "x"}, "exit_code": 1}])
+    t = run_inner_loop(t, settings, store)
+    wt = g.Path(t.worktree_path)
+    assert t.status == TaskStatus.AGENT_ERROR
+    assert t.history[0].commit == g.head_commit(wt)
+    assert g.files_in_commit(wt, t.history[0].commit) == ["parcial.txt"]
 
 
 def test_review_only_task_passes_after_one_iteration(setup):

@@ -55,6 +55,11 @@ def run_git(args: list[str], cwd: Path) -> str:
     return _run(args, cwd).stdout.strip()
 
 
+def _z_entries(args: list[str], cwd: Path) -> list[str]:
+    """Entries of a git listing run with -z: without it git quotes and escapes names with accents or quotes."""
+    return [entry for entry in _run(args, cwd).stdout.split("\0") if entry]
+
+
 def _identity(cwd: Path) -> list[str]:
     name = _run(["config", "user.name"], cwd, check=False).stdout.strip()
     email = _run(["config", "user.email"], cwd, check=False).stdout.strip()
@@ -125,13 +130,12 @@ def commit_all(worktree: Path, message: str, exclude: list[str] | None = None) -
 
 
 def files_in_commit(worktree: Path, commit: str) -> list[str]:
-    out = run_git(["diff-tree", "--root", "--no-commit-id", "--no-renames", "--name-only", "-r", commit], worktree)
-    return [line for line in out.splitlines() if line]
+    return _z_entries(
+        ["diff-tree", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", "-r", commit], worktree)
 
 
 def changed_files(worktree: Path, from_ref: str, to_ref: str = "HEAD") -> list[str]:
-    out = run_git(["diff", "--name-only", "--no-renames", from_ref, to_ref], worktree)
-    return [line for line in out.splitlines() if line]
+    return _z_entries(["diff", "--name-only", "-z", "--no-renames", from_ref, to_ref], worktree)
 
 
 def restore_paths(worktree: Path, paths: list[str], ref: str) -> None:
@@ -164,12 +168,9 @@ def net_base(worktree: Path, work_base: str, base_branch: str) -> str:
 
 
 def diff_stats(worktree: Path, base_commit: str, to_ref: str = "HEAD") -> list[FileStat]:
-    out = run_git(["diff", "--numstat", "--no-renames", base_commit, to_ref], worktree)
     stats = []
-    for line in out.splitlines():
-        if not line:
-            continue
-        added, deleted, path = line.split("\t", 2)
+    for entry in _z_entries(["diff", "--numstat", "-z", "--no-renames", base_commit, to_ref], worktree):
+        added, deleted, path = entry.split("\t", 2)
         stats.append(FileStat(path, int(added) if added != "-" else 0, int(deleted) if deleted != "-" else 0))
     return stats
 
@@ -320,13 +321,12 @@ def diff(worktree: Path, base_commit: str, path: str | None, max_lines: int) -> 
 
 
 def untracked_paths(worktree: Path) -> list[str]:
-    out = _run(["status", "--porcelain", "--untracked-files=normal"], worktree).stdout
-    return [line[3:].strip().strip('"') for line in out.splitlines() if line.startswith("?? ")]
+    entries = _z_entries(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], worktree)
+    return [entry[3:] for entry in entries if entry.startswith("?? ")]
 
 
 def conflicted_files(worktree: Path) -> list[str]:
-    out = run_git(["diff", "--name-only", "--diff-filter=U"], worktree)
-    return [line for line in out.splitlines() if line]
+    return _z_entries(["diff", "--name-only", "-z", "--diff-filter=U"], worktree)
 
 
 def merge_base_into(worktree: Path, base_branch: str, abort_on_conflict: bool = True) -> bool:
@@ -399,8 +399,7 @@ def stage_paths(worktree: Path, paths: list[str]) -> None:
 
 
 def tracked_files(worktree: Path) -> list[str]:
-    out = run_git(["ls-files", "-z"], worktree)
-    return list(dict.fromkeys(p for p in out.split("\0") if p))
+    return list(dict.fromkeys(_z_entries(["ls-files", "-z"], worktree)))
 
 
 def has_conflict_markers(path: Path) -> bool:
