@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,20 @@ def git_repo(tmp_path, _repo_template) -> Path:
     return repo
 
 
+def wait_for(pred, timeout: float = 15.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return pred()
+
+
+def agent_started(run_file: Path, timeout: float = 120.0) -> bool:
+    """Wait for the start marker of a fake_agy call (<prefix>.run<N>.json)."""
+    return bool(wait_for(lambda: run_file.exists() and run_file.read_text(encoding="utf-8"), timeout))
+
+
 FAKE_AGY = Path(__file__).parent / "fake_agy.py"
 
 
@@ -69,7 +84,7 @@ def fake_agy(tmp_path, monkeypatch):
     scenario = tmp_path / "scenario.json"
     monkeypatch.setenv("FAKE_AGY_SCENARIO", str(scenario))
     s = Settings(data_dir=tmp_path / "data", agy_path=sys.executable,
-                 agy_args=[str(FAKE_AGY), "{prompt_file}"], agy_timeout_s=30)
+                 agy_args=[str(FAKE_AGY), "{prompt_file}"], agy_timeout_s=600)  # only a safety net
 
     def set_calls(calls):
         scenario.write_text(json.dumps({"calls": calls}), encoding="utf-8")

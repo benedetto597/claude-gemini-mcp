@@ -5,9 +5,11 @@ env FAKE_AGY_SCENARIO: path to JSON, either
   {"calls": [call, ...]}                      shared by every task, or
   {"by_task": {"T-0001": [call, ...], ...}}   per task (key = worktree dir name = task id),
                                               for tasks running in parallel.
-call = {writes, writes_b64, deletes, run, stdout, exit_code, sleep_s, sleep_after_s, spawn}
+call = {writes, writes_b64, deletes, run, stdout, exit_code, until, sleep_s, sleep_after_s, spawn}
 writes maps {rel_path: utf8_text}; writes_b64 maps {rel_path: base64_str} written as raw bytes.
 run is a list of argv lists executed in the worktree after the writes (e.g. git add / rebase --continue).
+until names a file next to the scenario: the call waits for it before the writes, so the test decides
+when it ends instead of guessing a duration (exit code 97 if nobody creates it in UNTIL_LIMIT_S).
 sleep_s waits before the writes; sleep_after_s waits after them (timeout with partial work).
 spawn = {"child_s": N, "orphan_s": M}: start a child process sleeping N s and/or an orphaned
 grandchild sleeping M s (its parent exits at once), before sleeping.
@@ -25,6 +27,7 @@ import sys
 import time
 from pathlib import Path
 
+UNTIL_LIMIT_S = 500  # below the timeout of the fake_agy fixture
 _QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
@@ -67,6 +70,13 @@ def main() -> int:
     call = calls[min(n, len(calls)) - 1]
     if call.get("spawn"):
         _spawn(call["spawn"], prefix, n)
+    if call.get("until"):
+        signal, deadline = scenario.with_name(call["until"]), time.monotonic() + UNTIL_LIMIT_S
+        while not signal.exists():
+            if time.monotonic() > deadline:
+                print(f"{signal.name} never arrived")
+                return 97
+            time.sleep(0.05)
     time.sleep(call.get("sleep_s", 0))
     for rel, content in call.get("writes", {}).items():
         p = Path.cwd() / rel
