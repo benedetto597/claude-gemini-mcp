@@ -1,6 +1,6 @@
 """Parallel execution: background run_task, wait_any / wait_all and per-task process isolation.
 
-Uses fake_agy.py with a per-task scenario ({"by_task": {...}}) and different sleep times.
+Uses fake_agy.py with a per-task scenario ({"by_task": {...}}) and different sleep times or end signals.
 """
 import json
 import subprocess
@@ -15,6 +15,7 @@ from claude_gemini_mcp.models import TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
 from claude_gemini_mcp.proc import ProcessGroup, kill_tree, pid_alive, run_process
 from claude_gemini_mcp.store import TaskStore
+from conftest import agent_started, wait_for
 
 
 @pytest.fixture
@@ -38,15 +39,6 @@ def run_info(base: Path, tid: str, n: int = 1) -> dict:
     return json.loads((base / f"scenario.{tid}.run{n}.json").read_text(encoding="utf-8"))
 
 
-def wait_for(pred, timeout: float = 15.0) -> bool:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if pred():
-            return True
-        time.sleep(0.1)
-    return pred()
-
-
 def read_pid(path: Path) -> int:
     return int(path.read_text())
 
@@ -57,16 +49,18 @@ def test_three_tasks_run_in_parallel_wait_any_then_wait_all(orch, git_repo):
     t1, t2, t3 = (create(o, git_repo, m) for m in ("a.txt", "b.txt", "c.txt"))
     assert (t1, t2, t3) == ("T-0001", "T-0002", "T-0003")
     by_task(base, {
-        t1: [{"sleep_s": 2.5, "writes": {"a.txt": "a"}}],
-        t2: [{"sleep_s": 5.5, "writes": {"b.txt": "b"}}],
-        t3: [{"sleep_s": 8.5, "writes": {"c.txt": "c"}}],
+        t1: [{"until": "finish-1", "writes": {"a.txt": "a"}}],
+        t2: [{"until": "finish-2", "writes": {"b.txt": "b"}}],
+        t3: [{"until": "finish-3", "writes": {"c.txt": "c"}}],
     })
 
-    t0 = time.monotonic()
+    # no agent can end before its signal: a run_task that blocked could not answer "running"
     for tid in (t1, t2, t3):
         assert "running" in o.run_task(tid, wait_seconds=0)
-    assert time.monotonic() - t0 < 5, "run_task(wait_seconds=0) must not block"
+    for tid in (t1, t2, t3):
+        assert agent_started(base / f"scenario.{tid}.run1.json"), f"{tid} must start while the others run"
 
+    (base / "finish-1").touch()
     out = o.wait_any([t1, t2, t3])
     assert "=== T-0001 · checks_passed ===" in out, out
     assert "T-0002" in out and "T-0003" in out
@@ -74,10 +68,12 @@ def test_three_tasks_run_in_parallel_wait_any_then_wait_all(orch, git_repo):
     assert "=== T-0002" not in out and "=== T-0003" not in out
     assert o.store.get(t3).status == TaskStatus.RUNNING
 
+    (base / "finish-2").touch()
     out = o.wait_any([t2, t3])
     assert "=== T-0002 · checks_passed ===" in out, out
     assert "=== T-0003" not in out
 
+    (base / "finish-3").touch()
     out = o.wait_all([t1, t2, t3])
     assert out.startswith("wait_all: 3/3 terminadas"), out
     for tid in (t1, t2, t3):

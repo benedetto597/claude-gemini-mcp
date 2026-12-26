@@ -1,3 +1,4 @@
+import json
 import time
 from pathlib import Path
 
@@ -6,8 +7,9 @@ import pytest
 from claude_gemini_mcp import git_ops as g
 from claude_gemini_mcp.models import TaskStatus
 from claude_gemini_mcp.orchestrator import Orchestrator, ToolError
+from claude_gemini_mcp.proc import pid_alive
 from claude_gemini_mcp.store import TaskStore
-from conftest import git
+from conftest import agent_started, git, wait_for
 
 
 @pytest.fixture
@@ -216,14 +218,19 @@ def test_keep_preserves_branch(orch, git_repo):
     assert not Path(o.store.get(tid).worktree_path).exists()
 
 
-def test_shutdown_marks_interrupted_and_resume(orch, git_repo):
+def test_shutdown_marks_interrupted_and_resume(orch, git_repo, tmp_path):
     o, set_calls, _ = orch
-    set_calls([{"sleep_s": 20}, {"writes": {"ok.txt": "1"}}])
+    set_calls([{"until": "never"}, {"writes": {"ok.txt": "1"}}])
     tid, _ = create(o, git_repo, [ac_cmd(1, "test -f ok.txt")])
-    o.run_task(tid, wait_seconds=1)
-    start = time.monotonic()
+    o.run_task(tid, wait_seconds=0)
+    run_file = tmp_path / "scenario.run1.json"
+    assert agent_started(run_file)
     o.shutdown()
-    assert time.monotonic() - start < 15
+    assert o.store.get(tid).status == TaskStatus.INTERRUPTED
+    run = json.loads(run_file.read_text(encoding="utf-8"))
+    assert wait_for(lambda: not pid_alive(run["pid"])) and "end" not in run, \
+        "shutdown must kill the agent, not wait for it"
+    o.wait_task(tid, wait_seconds=120)  # shutdown stops waiting after 15 s; here the same process goes on
     assert o.store.get(tid).status == TaskStatus.INTERRUPTED
     o2 = Orchestrator(o.settings, o.store)
     out = o2.run_task(tid, wait_seconds=300)
