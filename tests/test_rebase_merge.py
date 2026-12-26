@@ -214,6 +214,20 @@ def test_auto_resolve_disabled_aborts_without_gemini_and_revise_still_works(orch
     assert read(git_repo / "src" / "app.py") == RESOLVED
 
 
+def test_conflict_in_a_file_with_accents_is_resolved(orch, git_repo):
+    o, set_calls, prompt, calls = orch
+    advance_main(git_repo, {"año.txt": "base\n"}, "add file")
+    set_calls([{"writes": {"año.txt": "branch\n"}}, {"writes": {"año.txt": "main + branch\n"}}])
+    tid = approved(o, git_repo, [ac(1, "test -f año.txt")])
+    advance_main(git_repo, {"año.txt": "main\n"})
+
+    out = o.finish_task(tid, "merge")
+
+    assert "merged" in out and "año.txt" in out, out
+    assert calls() == 2 and "año.txt" in prompt(2)
+    assert read(git_repo / "año.txt") == "main + branch\n"
+
+
 # ---------- protected seed files ----------
 def test_resolver_cannot_alter_protected_paths(orch, git_repo):
     o, set_calls, _, calls = orch

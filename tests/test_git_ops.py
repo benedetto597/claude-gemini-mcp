@@ -157,6 +157,30 @@ def test_untracked_paths_are_the_real_names(wt):
     assert g.commit_all(wt, "c", exclude=g.untracked_paths(wt)) is None
 
 
+def test_commit_listings_use_the_real_names(wt):
+    before = g.head_commit(wt)
+    names = [" empieza con espacio.txt", "tests/año.txt"]
+    if os.name != "nt":  # not allowed in Windows file names
+        names += ['con "comillas".txt', "con\nsalto.txt"]
+    for name in names:
+        (wt / name).write_text("x\n", encoding="utf-8")
+    sha = g.commit_all(wt, "c")
+    assert sorted(g.files_in_commit(wt, sha)) == sorted(names)
+    assert sorted(g.changed_files(wt, before)) == sorted(names)
+    stats = sorted(g.diff_stats(wt, before), key=lambda s: s.path)
+    assert stats == [g.FileStat(name, 1, 0) for name in sorted(names)]
+
+
+def test_conflicted_files_are_the_real_names(git_repo, wt):
+    (git_repo / "año.txt").write_text("MAIN\n", encoding="utf-8")
+    git(git_repo, "add", "-A")
+    git(git_repo, "commit", "-qm", "main change")
+    (wt / "año.txt").write_text("BRANCH\n", encoding="utf-8")
+    g.commit_all(wt, "branch change")
+    assert g.merge_base_into(wt, "main", abort_on_conflict=False) is False
+    assert g.conflicted_files(wt) == ["año.txt"]
+
+
 def test_merge_keep_conflicts_lists_files(git_repo, wt):
     (git_repo / "src" / "app.py").write_text("MAIN\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "main change")
